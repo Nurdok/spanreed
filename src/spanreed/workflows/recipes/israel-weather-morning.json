@@ -1,0 +1,29 @@
+{
+  "id": "israel-weather-morning",
+  "name": "Morning weather",
+  "description": "Each morning, sends today's forecast for Ramat Gan from the Israel Meteorological Service, and says whether to take an umbrella and whether to put on sunscreen.",
+  "requires": ["israel-weather"],
+  "trigger": {
+    "block": "core.at-time",
+    "params": {"time": "07:00", "on": "every day", "timezone": "Asia/Jerusalem"}
+  },
+  "steps": [
+    {
+      "id": "forecast",
+      "block": "israel-weather.forecast",
+      "inputs": {"location": "Ramat Gan", "day": "today", "rain_chance": 30}
+    },
+    {
+      "id": "uv",
+      "block": "israel-weather.uv-index",
+      "inputs": {"location": "Ramat Gan", "day": "today", "sunscreen_from": 3}
+    },
+    {
+      "id": "tell",
+      "block": "core.send-message",
+      "inputs": {
+        "message": "{{ forecast.summary }}\n☔ {{ forecast.rain_summary }}\n🧴 {{ uv.summary }}"
+      }
+    }
+  ]
+}
