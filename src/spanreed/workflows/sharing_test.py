@@ -10,6 +10,8 @@ import pytest
 from spanreed.apis.claude import ClaudePlugin
 from spanreed.apis.audible import AudiblePlugin
 from spanreed.apis.google_books import GoogleBooksPlugin
+from spanreed.apis.google_calendar import GoogleCalendarPlugin
+from spanreed.apis.whatsapp import WhatsAppPlugin
 from spanreed.apis.ims import IsraelWeatherPlugin
 from spanreed.apis.obsidian import ObsidianPlugin
 from spanreed.plugin import Plugin
@@ -40,6 +42,8 @@ def _real_registry() -> BlockRegistry:
             WithingsPlugin(),
             HevyPlugin(),
             GoogleBooksPlugin(),
+            GoogleCalendarPlugin(),
+            WhatsAppPlugin(),
             IsraelWeatherPlugin(),
             AudiblePlugin(),
             TimekillerPlugin(),

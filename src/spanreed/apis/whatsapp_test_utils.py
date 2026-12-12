@@ -1,0 +1,176 @@
+"""A stand-in for the WhatsApp library, for tests.
+
+The events are the library's own, so that what reads them is tested
+against the shapes that WhatsApp's messages have.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any, Callable
+
+from neonize.proto.Neonize_pb2 import JID, ContactInfo, GroupInfo
+from neonize.proto.Neonize_pb2 import HistorySync as HistorySyncEv
+from neonize.proto.Neonize_pb2 import Message as MessageEv
+
+FAMILY = "120363000000000001@g.us"
+DANA = "972501111111@s.whatsapp.net"
+NOAM = "972502222222@s.whatsapp.net"
+
+
+def jid(address: str, device: int = 0) -> JID:
+    """Return the JID of the library for user@server."""
+    user, _, server = address.partition("@")
+    return JID(User=user, Server=server, Device=device)
+
+
+def message(
+    message_id: str,
+    chat: str,
+    text: str,
+    *,
+    sender: str = "",
+    at: int = 1_800_000_000,
+    from_me: bool = False,
+    push_name: str = "",
+) -> MessageEv:
+    """Return a text message as it arrives on a linked device."""
+    event = MessageEv()
+    event.Info.ID = message_id
+    event.Info.Timestamp = at
+    event.Info.Pushname = push_name
+    source = event.Info.MessageSource
+    source.Chat.CopyFrom(jid(chat))
+    # A sender comes with the device that sent.
+    source.Sender.CopyFrom(jid(sender or chat, device=7))
+    source.IsFromMe = from_me
+    source.IsGroup = chat.endswith("@g.us")
+    event.Message.conversation = text
+    return event
+
+
+def history(chat: str, *entries: tuple[str, str, str, int]) -> HistorySyncEv:
+    """Return a piece of history: (id, sender or "" for me, text, time) each."""
+    event = HistorySyncEv()
+    conversation = event.Data.conversations.add()
+    conversation.ID = chat
+    for message_id, sender, text, at in entries:
+        web = conversation.messages.add().message
+        web.key.ID = message_id
+        web.key.remoteJID = chat
+        web.key.fromMe = not sender
+        if sender and chat.endswith("@g.us"):
+            web.key.participant = sender
+        web.messageTimestamp = at
+        web.message.conversation = text
+    return event
+
+
+class _Events:
+    def __init__(self) -> None:
+        self.handlers: dict[Any, Callable[..., Any]] = {}
+        self.on_qr: Callable[..., Any] | None = None
+
+    def __call__(self, event: Any) -> Callable[[Callable[..., Any]], None]:
+        def register(handler: Callable[..., Any]) -> None:
+            self.handlers[event] = handler
+
+        return register
+
+    def qr(self, handler: Callable[..., Any]) -> None:
+        self.on_qr = handler
+
+
+class _Contacts:
+    def __init__(self, names: dict[str, str]) -> None:
+        self._names = names
+
+    async def get_contact(self, who: JID) -> ContactInfo:
+        name = self._names.get(f"{who.User}@{who.Server}")
+        return ContactInfo(Found=name is not None, FullName=name or "")
+
+
+class FakeClient:
+    """Stands in for ``NewAClient``: it delivers what it was given.
+
+    A linked client says that it is connected, hands over ``arrives`` and
+    says that it is done. An unlinked one offers a QR code, and becomes
+    linked when ``PairPhone`` is called, unless ``pairs`` is false.
+    """
+
+    def __init__(
+        self,
+        *,
+        linked: bool = True,
+        arrives: tuple[Any, ...] = (),
+        groups: dict[str, str] | None = None,
+        contacts: dict[str, str] | None = None,
+        phones: dict[str, str] | None = None,
+        pairs: bool = True,
+        answers: bool = True,
+    ) -> None:
+        self.linked = linked
+        self.arrives = arrives
+        self.groups = groups or {}
+        self.contact = _Contacts(contacts or {})
+        self.phones = phones or {}
+        self.pairs = pairs
+        self.answers = answers
+        self.event = _Events()
+        self.path = ""
+        self.paired_with: list[str] = []
+        self.stopped = asyncio.Event()
+
+    def __call__(self, path: str) -> "FakeClient":
+        self.path = path
+        return self
+
+    async def _fire(self, name: str, event: Any = None) -> None:
+        from neonize.aioze import events
+
+        handler = self.event.handlers.get(getattr(events, name))
+        if handler is not None:
+            await handler(self, event)
+
+    async def _hand_over(self) -> None:
+        from neonize.aioze import events
+
+        await self._fire("ConnectedEv")
+        for event in self.arrives:
+            name = "HistorySyncEv" if isinstance(event, HistorySyncEv) else "MessageEv"
+            await self._fire(name, event)
+        await self._fire("OfflineSyncCompletedEv", events.OfflineSyncCompletedEv())
+
+    async def connect(self) -> "asyncio.Task[None]":
+        async def run() -> None:
+            if not self.answers:
+                pass
+            elif self.linked:
+                await self._hand_over()
+            elif self.event.on_qr is not None:
+                await self.event.on_qr(self, b"a-qr-code")
+            await self.stopped.wait()
+
+        return asyncio.ensure_future(run())
+
+    async def stop(self) -> None:
+        self.stopped.set()
+
+    async def PairPhone(self, phone: str, show_push_notification: bool) -> str:
+        self.paired_with.append(phone)
+        if self.pairs:
+            self.linked = True
+            asyncio.ensure_future(self._hand_over())
+        return "ABCD-1234"
+
+    async def get_joined_groups(self) -> list[GroupInfo]:
+        found = []
+        for address, name in self.groups.items():
+            group = GroupInfo()
+            group.JID.CopyFrom(jid(address))
+            group.GroupName.Name = name
+            found.append(group)
+        return found
+
+    async def get_pn_from_lid(self, who: JID) -> JID:
+        return jid(self.phones[f"{who.User}@{who.Server}"])
