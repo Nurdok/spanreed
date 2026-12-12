@@ -1,6 +1,7 @@
 import asyncio
 import json
 import pathlib
+import tempfile
 from typing import Any, Iterator
 from unittest.mock import AsyncMock, patch
 
@@ -32,7 +33,7 @@ from spanreed.apis.whatsapp_test_utils import (
 from spanreed.plugin import Plugin
 from spanreed.test_utils import FakeRedis, mock_user_find_by_id
 
-PATH = pathlib.Path("/nowhere/whatsapp/user-4.db")
+PATH = pathlib.Path(tempfile.mkdtemp()) / "whatsapp" / "user-4.db"
 T = 1_800_000_000
 GROUPS = {FAMILY: "Family"}
 CONTACTS = {DANA: "Dana Levi"}
