@@ -10,6 +10,7 @@ from spanreed.apis.withings import WithingsApi
 from spanreed.apis.gmail import GmailApi
 from spanreed.apis.health_connect import HealthConnectApi
 from spanreed.web.routes import blueprint as app_blueprint
+from spanreed.web.mcp import blueprint as mcp_blueprint
 
 
 class WebUiPlugin(Plugin[None]):
@@ -24,6 +25,8 @@ class WebUiPlugin(Plugin[None]):
         app = Quart(__name__)
         # The command UI (login, command list, live conversation) at /app.
         app.register_blueprint(app_blueprint)
+        # The MCP server for agents, at /app/mcp.
+        app.register_blueprint(mcp_blueprint)
 
         # Register the `get_logs` route.
         @app.get("/")
