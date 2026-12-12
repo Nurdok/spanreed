@@ -8,6 +8,7 @@ from quart import Quart, websocket, request
 from spanreed.storage import redis_api
 from spanreed.apis.withings import WithingsApi
 from spanreed.apis.gmail import GmailApi
+from spanreed.apis.google_calendar import GoogleCalendarPlugin
 from spanreed.apis.health_connect import HealthConnectApi
 from spanreed.web.routes import blueprint as app_blueprint
 from spanreed.web.mcp import blueprint as mcp_blueprint
@@ -116,6 +117,16 @@ class WebUiPlugin(Plugin[None]):
             # Pass the code to the Gmail API without blocking the Quart app.
             await asyncio.create_task(GmailApi.handle_oauth_redirect(code, state))
             return "Gmail authenticated successfully. You can close this tab."
+
+        @app.get("/google-calendar-oauth")
+        async def google_calendar_oauth_redirect() -> str:
+            code: str | None = request.args.get("code")
+            if code is None:
+                return "No code provided."
+            state: str | None = request.args.get("state")
+            if state is None:
+                return "No state provided."
+            return await GoogleCalendarPlugin.handle_oauth_redirect(code, state)
 
         @app.post("/health-connect")
         async def health_connect_webhook() -> tuple[str, int]:

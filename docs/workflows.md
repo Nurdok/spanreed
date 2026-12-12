@@ -299,6 +299,8 @@ A step cannot have an id that templates read as something else: `if`, `not`,
 | `gmail.get-attachments` Get attachments | action | Gmail Monitor |
 | `gmail.find-links` Find links | action | Gmail Monitor |
 | `google-books.search-books` Search books | action | Google Books |
+| `google-calendar.create-event` Create event | action | Google Calendar |
+| `google-calendar.find-events` Find events | action | Google Calendar |
 | `israel-weather.current-weather` Get current weather | action | Israel Weather |
 | `israel-weather.forecast` Get forecast | action | Israel Weather |
 | `israel-weather.uv-index` Get UV index | action | Israel Weather |
@@ -754,6 +756,57 @@ without regard to case.
   log in again, once, and keeps its place.
 - By hand, the workflow runs for the new emails, or for every email in the
   inbox (or the starred ones) that matches, up to 200, after asking.
+
+### Google Calendar
+
+The Google Calendar plugin holds the user's Google login, and publishes two
+blocks. Setting the plugin up sends a link to log in with. The login asks
+Google for one thing: to read and to write the events of the user's
+calendars (`calendar.events`).
+
+- `google-calendar.create-event` adds an event: a **Title**, a **Start**,
+  and if wanted an **End**, a **Location**, a **Description** and a
+  **Calendar**. It gives the event back, with its `link` in Google Calendar
+  and a `label` to send: `Dinner at Dana's (2026-12-18 20:00)`.
+- `google-calendar.find-events` gives the events of a day, or from a
+  **Start** to an **End**, the earliest first. **Query** keeps those that
+  hold some words. A repeating event is there once for each time it comes up.
+
+How a time is written:
+
+- **A time on a day is `2026-12-18 20:00`**, in the timezone of the user's
+  profile. One that says its own offset (`2026-12-18T20:00+02:00`) keeps it.
+- **A day is `2026-12-18`**, and makes an event that takes the whole day. An
+  end that is a day is the last day of the event.
+- **Without an end** an event takes an hour, or its one day, and a search
+  goes to the end of the day of its start.
+- Anything else fails the step and says what was written: the blocks do not
+  guess at "Friday at 8". A step before them, such as Ask Claude, turns
+  words into a date.
+
+**The same event is added once.** The id of an event is made from its
+calendar, its title and its times, so Google Calendar refuses the second
+one, and the block gives back the first with `created` as no. That makes
+the block safe to repeat when a run is tried again, and keeps two messages
+about one dinner from making two events. An event that the user deleted in
+Google Calendar is not added again either.
+
+**Calendar** is `primary`, the user's main calendar, unless it is the
+calendar ID of another one, from that calendar's settings in Google
+Calendar.
+
+What the server needs, once:
+
+- The Google Cloud project of the server's Google client (the one Gmail and
+  Sign in with Google use) has the **Google Calendar API** turned on.
+- That client lists `https://spanreed.ink/google-calendar-oauth` among its
+  authorized redirect URIs.
+- If the consent screen is in "Testing", the Google account is one of its
+  test users, as for Sign in with Google.
+
+The tokens are kept in Redis under `google-calendar:tokens:user_id={id}`.
+If Google no longer takes the login, a step fails and says to set the
+plugin up again.
 
 ### Israel Weather
 
