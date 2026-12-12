@@ -299,12 +299,16 @@ A step cannot have an id that templates read as something else: `if`, `not`,
 | `gmail.get-attachments` Get attachments | action | Gmail Monitor |
 | `gmail.find-links` Find links | action | Gmail Monitor |
 | `google-books.search-books` Search books | action | Google Books |
+| `google-calendar.create-event` Create event | action | Google Calendar |
+| `google-calendar.find-events` Find events | action | Google Calendar |
 | `israel-weather.current-weather` Get current weather | action | Israel Weather |
 | `israel-weather.forecast` Get forecast | action | Israel Weather |
 | `israel-weather.uv-index` Get UV index | action | Israel Weather |
 | `audible.get-library` Get library | action | Audible |
 | `audible.link-note` Link a note to a book | action | Audible |
 | `claude.ask` Ask Claude | action | Claude |
+| `whatsapp.new-messages` New messages in a chat | trigger | WhatsApp |
+| `whatsapp.list-chats` List chats | action | WhatsApp |
 | `timekiller.journal` Journaling prompt | ask | Timekiller |
 | `timekiller.reading-check-in` Reading check-in | ask | Timekiller |
 | `timekiller.process-scan` Process a scan | ask | Timekiller |
@@ -754,6 +758,135 @@ without regard to case.
   log in again, once, and keeps its place.
 - By hand, the workflow runs for the new emails, or for every email in the
   inbox (or the starred ones) that matches, up to 200, after asking.
+
+### Google Calendar
+
+The Google Calendar plugin holds the user's Google login, and publishes two
+blocks. Setting the plugin up sends a link to log in with. The login asks
+Google for one thing: to read and to write the events of the user's
+calendars (`calendar.events`).
+
+- `google-calendar.create-event` adds an event: a **Title**, a **Start**,
+  and if wanted an **End**, a **Location**, a **Description** and a
+  **Calendar**. It gives the event back, with its `link` in Google Calendar
+  and a `label` to send: `Dinner at Dana's (2026-12-18 20:00)`.
+- `google-calendar.find-events` gives the events of a day, or from a
+  **Start** to an **End**, the earliest first. **Query** keeps those that
+  hold some words. A repeating event is there once for each time it comes up.
+
+How a time is written:
+
+- **A time on a day is `2026-12-18 20:00`**, in the timezone of the user's
+  profile. One that says its own offset (`2026-12-18T20:00+02:00`) keeps it.
+- **A day is `2026-12-18`**, and makes an event that takes the whole day. An
+  end that is a day is the last day of the event.
+- **Without an end** an event takes an hour, or its one day, and a search
+  goes to the end of the day of its start.
+- Anything else fails the step and says what was written: the blocks do not
+  guess at "Friday at 8". A step before them, such as Ask Claude, turns
+  words into a date.
+
+**The same event is added once.** The id of an event is made from its
+calendar, its title and its times, so Google Calendar refuses the second
+one, and the block gives back the first with `created` as no. That makes
+the block safe to repeat when a run is tried again, and keeps two messages
+about one dinner from making two events. An event that the user deleted in
+Google Calendar is not added again either.
+
+**Calendar** is `primary`, the user's main calendar, unless it is the
+calendar ID of another one, from that calendar's settings in Google
+Calendar.
+
+What the server needs, once:
+
+- The Google Cloud project of the server's Google client (the one Gmail and
+  Sign in with Google use) has the **Google Calendar API** turned on.
+- That client lists `https://spanreed.ink/google-calendar-oauth` among its
+  authorized redirect URIs.
+- If the consent screen is in "Testing", the Google account is one of its
+  test users, as for Sign in with Google.
+
+The tokens are kept in Redis under `google-calendar:tokens:user_id={id}`.
+If Google no longer takes the login, a step fails and says to set the
+plugin up again.
+
+### WhatsApp
+
+WhatsApp has no API for a person's chats. The WhatsApp plugin does what
+WhatsApp Web does: it is a **linked device** of the account, which the
+phone approves once and which then receives every message, encrypted for
+it. It speaks WhatsApp's protocol through `neonize`, a Python wrapper of
+the Go library `whatsmeow` that runs inside Spanreed.
+
+**WhatsApp's terms do not allow this.** An account that is read this way
+can be banned. Reading only, from one personal account, is rarely acted
+on, but the risk is the user's, and setting the plugin up says so first.
+
+Setting the plugin up, in a conversation:
+
+1. It asks for the phone number of the account, and gives a **pairing
+   code**. On the phone: WhatsApp → Settings → Linked devices → Link a
+   device → Link with phone number instead. The code works for three
+   minutes.
+2. It asks **which chats to read**: a group by its name, a person by their
+   name in the phone's contacts or by their number. The groups of the
+   account are listed to choose from.
+
+**Only the chosen chats are kept.** A message of any other chat is dropped
+when it arrives, before anything is stored. Of the chosen chats, the text
+of each message is kept for two weeks, in Redis. A picture, a voice note
+or a sticker is not kept: only words, and the caption of a picture, a
+video or a document.
+
+`whatsapp.new-messages` connects at its interval (4 hours unless changed),
+takes what the device missed, and disconnects. The device is not connected
+in between: WhatsApp keeps what a linked device missed and hands it over
+when it connects. The trigger fires **once for each chat that has new
+messages, with all of them**, because what a chat settles on is spread over
+messages:
+
+- `text` is the new messages, a line each: `[2026-12-12 18:03] Dana: Dinner
+  on Friday?`. What the user sent is from `Me`.
+- `earlier` is up to 15 messages from just before, for a step that has to
+  understand what the new ones answer.
+- `now` is the day and the time of the poll with the day of the week, so
+  that "on Friday" can be worked out.
+- `messages` is the new ones as a list, each with its `sender`, `time`,
+  `text` and `from_me`.
+- **Chats** on the trigger narrows a workflow to some of the chats that the
+  plugin reads. Empty is all of them.
+- The first poll of a workflow looks back a day. By hand, the workflow
+  connects now and runs for what is new.
+
+`whatsapp.list-chats` gives the names of the groups and of the people that
+the device has seen, without connecting.
+
+The recipe **WhatsApp → calendar events** puts these together: for each
+chat with new messages, Ask Claude finds the events that the chat settles
+on, each one is asked about with the words it comes from, and
+`google-calendar.create-event` adds the ones that get a yes. It needs the
+WhatsApp, Claude and Google Calendar plugins. What it sends to Claude is
+the text of the new messages and of the ones before them.
+
+What to know:
+
+- **The pairing lapses.** WhatsApp unlinks a device when the phone was
+  offline for about two weeks, or when the user removes it under Linked
+  devices. The trigger then says so once, and finds nothing until the
+  plugin is set up again.
+- **A person is found once a message of theirs comes.** A group is known
+  from the start. The setup says which of the chosen names it has not seen.
+- **The keys of the device are a file**, `whatsapp/user-{id}.db` in
+  `SPANREED_DATA_DIR` (`~/.spanreed` unless set). Whoever has the file can
+  read the account's messages: it is not in Redis, and not in a backup of
+  it. Deleting it unlinks nothing by itself: remove the device on the phone.
+- **One connection at a time** for a user: a second one would take over the
+  first.
+- **The Go code runs in Spanreed's process.** If it crashes, Spanreed does,
+  and systemd starts it again.
+- **`neonize` needs newer libraries than Spanreed had**: httpx 0.28, which
+  python-telegram-bot 20 did not take, and protobuf 7. So
+  python-telegram-bot is 22 now, and the Google libraries moved up.
 
 ### Israel Weather
 

@@ -24,8 +24,10 @@ from spanreed.plugins.hevy import HevyPlugin
 from spanreed.plugins.health_connect import HealthConnectPlugin
 from spanreed.apis.audible import AudiblePlugin
 from spanreed.apis.google_books import GoogleBooksPlugin
+from spanreed.apis.google_calendar import GoogleCalendarPlugin
 from spanreed.apis.ims import IsraelWeatherPlugin
 from spanreed.apis.claude import ClaudePlugin
+from spanreed.apis.whatsapp import WhatsAppPlugin
 
 
 def setup_logger() -> None:
@@ -57,6 +59,7 @@ def load_plugins() -> List[Plugin]:
         ObsidianPlugin(),
         TodoistPlugin(),
         GoogleBooksPlugin(),
+        GoogleCalendarPlugin(),
         IsraelWeatherPlugin(),
         WebUiPlugin(),
         TimekillerPlugin(),
@@ -66,6 +69,7 @@ def load_plugins() -> List[Plugin]:
         HealthConnectPlugin(),
         AudiblePlugin(),
         ClaudePlugin(),
+        WhatsAppPlugin(),
     ]
 
     return core_plugins + optional_plugins

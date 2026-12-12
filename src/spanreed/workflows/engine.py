@@ -52,6 +52,7 @@ from spanreed.interaction import (
     UserInteractionPriority,
 )
 from spanreed.interaction import commands
+from spanreed.interaction.errors import seconds_of
 from spanreed.interaction import engine as turns
 from spanreed.user import User
 from spanreed.workflows import expressions, model
@@ -1380,7 +1381,7 @@ class WorkflowEngine:
                 if ctx.run.manual or waits >= self.FLOOD_MAX_WAITS:
                     raise
                 waits += 1
-                delay = min(e.retry_after, 3600) + random.uniform(
+                delay = min(seconds_of(e.retry_after), 3600) + random.uniform(
                     *self.FLOOD_WAKE_JITTER_RANGE_S
                 )
                 self._logger.warning(

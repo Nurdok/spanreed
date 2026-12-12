@@ -276,3 +276,12 @@ def test_no_reachable_surface_at_all_fails_a_prompt() -> None:
 
     with pytest.raises(PromptDeliveryError):
         asyncio.run(api.request_user_input("Name?"))
+
+
+def test_a_wait_is_seconds_whether_it_is_a_number_or_a_duration() -> None:
+    import datetime
+
+    from spanreed.interaction.errors import seconds_of
+
+    assert seconds_of(30) == 30.0
+    assert seconds_of(datetime.timedelta(minutes=2)) == 120.0

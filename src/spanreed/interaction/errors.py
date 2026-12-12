@@ -5,6 +5,19 @@ adapter translates its transport-specific errors at the boundary, so plugin
 code stays unaware of which surface it is talking to.
 """
 
+import datetime
+
+
+def seconds_of(wait: float | datetime.timedelta) -> float:
+    """Return a wait as seconds, whether it is a number or a duration.
+
+    Telegram's library gives the wait of its flood control as a number, and
+    from a later version on as a ``timedelta``.
+    """
+    if isinstance(wait, datetime.timedelta):
+        return wait.total_seconds()
+    return float(wait)
+
 
 class UserInteractionPreempted(Exception):
     """The current interaction was preempted by a higher-priority one.

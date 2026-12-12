@@ -1,0 +1,84 @@
+{
+  "id": "whatsapp-calendar-events",
+  "name": "WhatsApp → calendar events",
+  "description": "Every 4 hours, reads the new messages of the WhatsApp chats you chose, has Claude find the events they agree on, and adds to Google Calendar the ones you say yes to.",
+  "requires": ["whatsapp", "claude", "google-calendar"],
+  "trigger": {
+    "block": "whatsapp.new-messages",
+    "params": {"every": 4, "unit": "hours", "chats": []}
+  },
+  "steps": [
+    {
+      "id": "read",
+      "block": "claude.ask",
+      "inputs": {
+        "instructions": "You read WhatsApp messages and find the events in them that belong in the reader's calendar: something that happens at a time or on a day and that the reader is to attend or to remember, such as a dinner, a meeting, a class, a birthday party or a deadline. Only what the chat settles on counts: a suggestion that nobody took up, a question, or a plan that was called off is not an event. Use the earlier messages to understand the new ones, but report only events that the new messages bring or change. Work out a date such as “tomorrow” or “on Friday” from the day the message was sent. Write the title in the language of the messages. If there are no events, give an empty list.",
+        "prompt": "It is now {{ trigger.now }}. The chat is “{{ trigger.chat }}”.\n\nEarlier messages, for context:\n{{ trigger.earlier or '(none)' }}\n\nNew messages:\n{{ trigger.text }}",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "events": {
+              "type": "array",
+              "description": "The events that the new messages settle on. Empty if there are none",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "title": {"type": "string", "description": "A short title for the calendar, such as “Dinner at Dana's”"},
+                  "start": {"type": "string", "description": "When it starts, as 2026-12-18 20:00. If no time of day is known, the day alone, as 2026-12-18"},
+                  "end": {"type": "string", "description": "When it ends, written as the start is. Empty if the messages do not say"},
+                  "location": {"type": "string", "description": "Where it is. Empty if the messages do not say"},
+                  "quote": {"type": "string", "description": "The message, or the few words of it, that the event comes from"}
+                },
+                "required": ["title", "start", "end", "location", "quote"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": ["events"],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "id": "each",
+      "block": "core.for-each",
+      "inputs": {"items": "{{ read.data.events }}"},
+      "steps": [
+        {
+          "id": "ask",
+          "block": "core.ask-choice",
+          "inputs": {
+            "question": "{{ trigger.chat }}: “{{ each.item.quote }}”\n\nAdd “{{ each.item.title }}” on {{ each.item.start }}{{ ' at ' ~ each.item.location if each.item.location else '' }} to your calendar?",
+            "options": ["Add to calendar"],
+            "cancel": "Skip"
+          }
+        },
+        {
+          "id": "wanted",
+          "block": "core.if",
+          "inputs": {"condition": "{{ ask.index == 1 }}"},
+          "steps": [
+            {
+              "id": "create",
+              "block": "google-calendar.create-event",
+              "inputs": {
+                "title": "{{ each.item.title }}",
+                "start": "{{ each.item.start }}",
+                "end": "{{ each.item.end }}",
+                "location": "{{ each.item.location }}",
+                "description": "From WhatsApp, {{ trigger.chat }}: “{{ each.item.quote }}”"
+              }
+            },
+            {
+              "id": "told",
+              "block": "core.send-message",
+              "inputs": {
+                "message": "{{ 'Added' if create.created else 'It was in your calendar already' }}: {{ create.label }}\n{{ create.link }}"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

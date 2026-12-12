@@ -1,0 +1,515 @@
+import asyncio
+import json
+import pathlib
+import tempfile
+from typing import Any, Iterator
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from spanreed.apis import whatsapp
+from spanreed.apis.whatsapp import (
+    Chat,
+    NotPaired,
+    Session,
+    UserConfig,
+    WhatsApp,
+    WhatsAppError,
+    WhatsAppPlugin,
+    chats_written,
+    raw_from_event,
+    raws_from_history,
+    session_path,
+    text_of,
+)
+from spanreed.apis.whatsapp_test_utils import (
+    DANA,
+    FAMILY,
+    NOAM,
+    FakeClient,
+    history,
+    message,
+)
+from spanreed.plugin import Plugin
+from spanreed.test_utils import FakeRedis, mock_user_find_by_id
+
+PATH = pathlib.Path(tempfile.mkdtemp()) / "whatsapp" / "user-4.db"
+T = 1_800_000_000
+GROUPS = {FAMILY: "Family"}
+CONTACTS = {DANA: "Dana Levi"}
+
+
+@pytest.fixture
+def redis(tmp_path: pathlib.Path) -> Iterator[FakeRedis]:
+    fake = FakeRedis()
+    WhatsApp._locks.clear()
+    with patch("spanreed.apis.whatsapp.redis_api", new=fake), patch(
+        "spanreed.plugin.redis_api", new=fake
+    ), patch.dict("os.environ", {"SPANREED_DATA_DIR": str(tmp_path)}), patch.multiple(
+        "spanreed.apis.whatsapp", QUIET_S=0.01, SYNC_TIMEOUT_S=0.2, SETUP_DRAIN_S=0.2
+    ), patch(
+        "spanreed.apis.whatsapp.time.time", return_value=float(T + 100)
+    ):
+        yield fake
+
+
+def _with(client: FakeClient) -> Any:
+    """Make the next connection use a stand-in for the library."""
+    return patch("spanreed.apis.whatsapp._new_client", new=client)
+
+
+async def _held(client: FakeClient, keep: Any = lambda chat: True) -> list[Any]:
+    """Connect to a stand-in, and return the messages it hands over."""
+    async with Session(PATH.parent.parent / "x.db", client) as session:
+        await session.drain(quiet_s=0.01, max_s=1)
+        return await session.messages(keep)
+
+
+# -- reading what WhatsApp sends ---------------------------------------------------
+
+
+def test_the_words_of_a_message_are_its_text_or_its_caption() -> None:
+    plain = message("1", DANA, "Dinner on Friday?").Message
+    assert text_of(plain) == "Dinner on Friday?"
+
+    reply = type(plain)()
+    reply.extendedTextMessage.text = "Yes, 8 at ours"
+    assert text_of(reply) == "Yes, 8 at ours"
+
+    picture = type(plain)()
+    picture.imageMessage.caption = "The invitation"
+    assert text_of(picture) == "The invitation"
+
+    vanishing = type(plain)()
+    vanishing.ephemeralMessage.message.conversation = "See you at 8"
+    assert text_of(vanishing) == "See you at 8"
+
+    sticker = type(plain)()
+    sticker.stickerMessage.mimetype = "image/webp"
+    assert text_of(sticker) == ""
+
+
+def test_a_message_that_arrives_is_read_without_the_device_of_its_sender() -> None:
+    event = message(
+        "m1", FAMILY, " Dinner on Friday? ", sender=DANA, at=T, push_name="Dana"
+    )
+
+    raw = raw_from_event(event)
+
+    assert raw is not None
+    assert (raw.id, raw.chat_id, raw.sender_id) == ("m1", FAMILY, DANA)
+    assert (raw.push_name, raw.from_me, raw.timestamp) == ("Dana", False, T)
+    assert raw.text == "Dinner on Friday?"
+
+
+def test_a_time_in_milliseconds_is_read_as_seconds() -> None:
+    raw = raw_from_event(message("m1", DANA, "Hi", at=T * 1000 + 250))
+
+    assert raw is not None and raw.timestamp == T
+
+
+def test_a_message_without_words_or_a_status_is_not_a_message() -> None:
+    sticker = message("m1", DANA, "")
+    sticker.Message.stickerMessage.mimetype = "image/webp"
+    status = message("m2", "status@broadcast", "Look at this", sender=DANA)
+
+    assert raw_from_event(sticker) is None
+    assert raw_from_event(status) is None
+
+
+def test_the_history_that_the_phone_sends_is_read_as_messages() -> None:
+    event = history(
+        FAMILY, ("h1", DANA, "Dinner on Friday?", T), ("h2", "", "Yes!", T + 60)
+    )
+    direct = history(DANA, ("h3", DANA, "Call me", T))
+
+    first, second = raws_from_history(event)
+    (third,) = raws_from_history(direct)
+
+    assert (first.id, first.chat_id, first.sender_id, first.from_me) == (
+        "h1",
+        FAMILY,
+        DANA,
+        False,
+    )
+    assert (second.from_me, second.text, second.timestamp) == (True, "Yes!", T + 60)
+    # In a chat with one person, what is not mine is theirs.
+    assert (third.chat_id, third.sender_id) == (DANA, DANA)
+
+
+# -- which chats are wanted --------------------------------------------------------
+
+
+def test_a_chat_is_written_as_its_name_or_as_a_phone_number() -> None:
+    family = Chat(FAMILY, "Family  Dinner", True)
+    dana = Chat(DANA, "Dana Levi", False, "972501111111")
+
+    assert family.is_one_of(["family dinner"])
+    assert not family.is_one_of(["Family", ""])
+    assert dana.is_one_of(["Work", " dana  levi "])
+    assert dana.is_one_of(["+972 50-111-1111"])
+    # A few digits are not a phone number, and a name is not matched by them.
+    assert not dana.is_one_of(["972", "Dana"])
+    assert not Chat("1@lid", "2", False).is_one_of([""])
+
+
+def test_chats_are_named_with_commas_or_one_on_a_line() -> None:
+    assert chats_written(" Family, Dana  Levi ,, ") == ["Family", "Dana Levi"]
+    assert chats_written("Family, friends\n+972 50-111-1111\n") == [
+        "Family, friends",
+        "+972 50-111-1111",
+    ]
+    assert chats_written("  ") == []
+
+
+# -- a connection ------------------------------------------------------------------
+
+
+def test_a_linked_device_gets_what_it_missed_with_names(redis: FakeRedis) -> None:
+    client = FakeClient(
+        groups=GROUPS,
+        contacts=CONTACTS,
+        arrives=(
+            message("m2", FAMILY, "Yes, 8 at ours", sender=NOAM, at=T + 60),
+            message("m1", FAMILY, "Dinner on Friday?", sender=DANA, at=T),
+            message("m3", DANA, "Bring wine", at=T + 120),
+            message("m4", DANA, "Will do", at=T + 180, from_me=True),
+            message("m5", FAMILY, "Great", sender=NOAM, at=T + 240, push_name="Noam"),
+        ),
+    )
+
+    found = asyncio.run(_held(client))
+
+    assert [(m.id, m.chat, m.sender, m.text) for m in found] == [
+        ("m1", "Family", "Dana Levi", "Dinner on Friday?"),
+        # Not in the contacts: the name they gave themselves, which came
+        # with a later message.
+        ("m2", "Family", "Noam", "Yes, 8 at ours"),
+        ("m3", "Dana Levi", "Dana Levi", "Bring wine"),
+        ("m4", "Dana Levi", "Me", "Will do"),
+        ("m5", "Family", "Noam", "Great"),
+    ]
+    assert [m.is_group for m in found] == [True, True, False, False, True]
+    assert client.stopped.is_set()
+
+
+def test_only_the_chats_to_keep_come_out_and_the_rest_is_forgotten(
+    redis: FakeRedis,
+) -> None:
+    client = FakeClient(
+        groups=GROUPS,
+        contacts=CONTACTS,
+        arrives=(
+            message("m1", FAMILY, "Dinner on Friday?", sender=DANA),
+            message("m2", DANA, "A secret"),
+        ),
+    )
+
+    async def scenario() -> tuple[list[Any], list[Any]]:
+        async with Session(PATH, client) as session:
+            await session.drain(quiet_s=0.01, max_s=1)
+            first = await session.messages(lambda chat: chat.is_group)
+            return first, await session.messages(lambda chat: True)
+
+    with patch.object(pathlib.Path, "mkdir"):
+        kept, left = asyncio.run(scenario())
+
+    assert [m.id for m in kept] == ["m1"]
+    assert left == []
+
+
+def test_a_person_whose_number_whatsapp_hides_is_found_by_it(redis: FakeRedis) -> None:
+    hidden = "11112222@lid"
+    client = FakeClient(
+        phones={hidden: DANA}, arrives=(message("m1", hidden, "Hi", push_name="D"),)
+    )
+
+    async def scenario() -> dict[str, Chat]:
+        async with Session(PATH, client) as session:
+            await session.drain(quiet_s=0.01, max_s=1)
+            return await session.chats()
+
+    with patch.object(pathlib.Path, "mkdir"):
+        chats = asyncio.run(scenario())
+
+    assert chats[hidden].phone == "972501111111"
+    assert chats[hidden].is_one_of(["+972 50 111 1111"])
+
+
+def test_a_device_that_whatsapp_does_not_know_is_not_paired(redis: FakeRedis) -> None:
+    client = FakeClient(linked=False, groups=GROUPS)
+
+    async def scenario() -> tuple[bool, dict[str, Chat]]:
+        async with Session(PATH, client) as session:
+            return session.paired, await session.chats()
+
+    with patch.object(pathlib.Path, "mkdir"):
+        paired, chats = asyncio.run(scenario())
+
+    # Nothing is asked about the account of a stranger.
+    assert (paired, chats) == (False, {})
+    assert client.stopped.is_set()
+
+
+def test_pairing_gives_a_code_and_waits_for_the_phone(redis: FakeRedis) -> None:
+    client = FakeClient(linked=False)
+
+    async def scenario() -> tuple[str, bool]:
+        async with Session(PATH, client) as session:
+            code = await session.pair("972501111111")
+            return code, await session.wait_paired(timeout=1)
+
+    with patch.object(pathlib.Path, "mkdir"):
+        assert asyncio.run(scenario()) == ("ABCD-1234", True)
+    assert client.paired_with == ["972501111111"]
+
+
+def test_a_code_that_is_not_entered_in_time_pairs_nothing(redis: FakeRedis) -> None:
+    client = FakeClient(linked=False, pairs=False)
+
+    async def scenario() -> bool:
+        async with Session(PATH, client) as session:
+            await session.pair("972501111111")
+            return await session.wait_paired(timeout=0.05)
+
+    with patch.object(pathlib.Path, "mkdir"):
+        assert asyncio.run(scenario()) is False
+
+
+def test_a_whatsapp_that_does_not_answer_fails_and_disconnects(
+    redis: FakeRedis,
+) -> None:
+    client = FakeClient(answers=False)
+
+    async def scenario() -> None:
+        async with Session(PATH, client):
+            pass
+
+    with patch.object(pathlib.Path, "mkdir"), patch(
+        "spanreed.apis.whatsapp.CONNECT_TIMEOUT_S", 0.05
+    ):
+        with pytest.raises(WhatsAppError, match="did not answer in time"):
+            asyncio.run(scenario())
+    assert client.stopped.is_set()
+
+
+# -- what is kept ------------------------------------------------------------------
+
+
+def _whatsapp() -> WhatsApp:
+    return WhatsApp(mock_user_find_by_id(4))
+
+
+def test_a_sync_keeps_the_wanted_chats_and_the_names_of_all(redis: FakeRedis) -> None:
+    client = FakeClient(
+        groups={**GROUPS, "120363000000000002@g.us": "Work"},
+        contacts=CONTACTS,
+        arrives=(
+            message("m1", FAMILY, "Dinner on Friday?", sender=DANA, at=T),
+            message("m2", DANA, "A secret", at=T),
+            history(FAMILY, ("h1", DANA, "Before", T - 3600)),
+        ),
+    )
+
+    async def scenario() -> tuple[int, list[Any], list[Chat]]:
+        kept = await _whatsapp().sync(["family"])
+        return kept, await _whatsapp().messages(), await _whatsapp().known_chats()
+
+    with _with(client):
+        kept, messages, chats = asyncio.run(scenario())
+
+    assert kept == 2
+    assert [(m.id, m.chat, m.text) for m in messages] == [
+        ("h1", "Family", "Before"),
+        ("m1", "Family", "Dinner on Friday?"),
+    ]
+    # Nothing of the other chat is stored, only that it is there.
+    assert "A secret" not in json.dumps(redis.hashes)
+    assert [(c.name, c.is_group) for c in chats] == [
+        ("Family", True),
+        ("Work", True),
+        ("Dana Levi", False),
+    ]
+    # The keys of the device are kept for the user, in the data folder.
+    assert client.path == str(session_path(4))
+    assert client.path.endswith("/whatsapp/user-4.db")
+    assert pathlib.Path(client.path).parent.is_dir()
+
+
+def test_a_message_that_comes_twice_is_kept_once(redis: FakeRedis) -> None:
+    arrives = (message("m1", FAMILY, "Dinner on Friday?", sender=DANA, at=T),)
+
+    async def scenario() -> list[Any]:
+        for _ in range(2):
+            with _with(FakeClient(groups=GROUPS, arrives=arrives)):
+                await _whatsapp().sync(["Family"])
+        return await _whatsapp().messages()
+
+    assert [m.id for m in asyncio.run(scenario())] == ["m1"]
+
+
+def test_messages_are_forgotten_after_two_weeks(redis: FakeRedis) -> None:
+    old = T + 100 - whatsapp.KEEP_S - 1
+    client = FakeClient(
+        groups=GROUPS,
+        arrives=(
+            message("old", FAMILY, "Long ago", sender=DANA, at=old),
+            message("new", FAMILY, "Just now", sender=DANA, at=T),
+        ),
+    )
+
+    async def scenario() -> list[Any]:
+        await _whatsapp().sync(["Family"])
+        return await _whatsapp().messages()
+
+    with _with(client):
+        assert [m.id for m in asyncio.run(scenario())] == ["new"]
+
+
+def test_a_chat_that_is_no_longer_wanted_is_forgotten(redis: FakeRedis) -> None:
+    client = FakeClient(
+        groups=GROUPS,
+        contacts=CONTACTS,
+        arrives=(
+            message("m1", FAMILY, "Dinner on Friday?", sender=DANA, at=T),
+            message("m2", DANA, "Bring wine", at=T),
+        ),
+    )
+
+    async def scenario() -> list[Any]:
+        await _whatsapp().sync(["Family", "Dana Levi"])
+        await _whatsapp().forget_chats_not_in(["Dana Levi"])
+        return await _whatsapp().messages()
+
+    with _with(client):
+        assert [m.id for m in asyncio.run(scenario())] == ["m2"]
+
+
+def test_a_sync_of_a_device_that_was_unlinked_says_so(redis: FakeRedis) -> None:
+    redis.strings["whatsapp:paired:user_id=4"] = "1"
+
+    async def scenario() -> bool:
+        with pytest.raises(NotPaired, match="Set up the WhatsApp plugin"):
+            await _whatsapp().sync(["Family"])
+        return await _whatsapp().is_paired()
+
+    with _with(FakeClient(linked=False)):
+        assert asyncio.run(scenario()) is False
+
+
+# -- setting the plugin up ---------------------------------------------------------
+
+
+def _set_up(redis: FakeRedis, client: FakeClient, *typed: str) -> AsyncMock:
+    """Set the plugin up for user 4, who types these answers."""
+    bot = AsyncMock()
+    bot.request_user_input = AsyncMock(side_effect=list(typed))
+    with _with(client), patch(
+        "spanreed.apis.whatsapp.UserInteractionApi.for_user",
+        new=AsyncMock(return_value=bot),
+    ):
+        asyncio.run(WhatsAppPlugin.ask_for_user_config(mock_user_find_by_id(4)))
+    return bot
+
+
+def _said(bot: AsyncMock) -> list[str]:
+    return [call.args[0] for call in bot.send_message.await_args_list]
+
+
+def _config(redis: FakeRedis) -> Any:
+    (raw,) = [v for k, v in redis.strings.items() if k.startswith("config:plugin")]
+    return json.loads(raw)
+
+
+def test_the_plugin_publishes_the_blocks() -> None:
+    Plugin.reset_registry()
+    plugin = WhatsAppPlugin()
+
+    assert (plugin.name(), plugin.canonical_name()) == ("WhatsApp", "whatsapp")
+    assert plugin.has_user_config() is True
+    assert plugin.get_config_class() is UserConfig
+    assert [block.id for block in plugin.blocks()] == [
+        "whatsapp.new-messages",
+        "whatsapp.list-chats",
+    ]
+
+
+def test_setting_up_links_the_device_and_asks_which_chats_to_read(
+    redis: FakeRedis,
+) -> None:
+    client = FakeClient(
+        linked=False,
+        groups=GROUPS,
+        contacts=CONTACTS,
+        arrives=(
+            history(FAMILY, ("h1", DANA, "Dinner on Friday?", T)),
+            history(DANA, ("h2", DANA, "A secret", T)),
+        ),
+    )
+
+    bot = _set_up(redis, client, "+972 50-111-1111", "Family, Grandma")
+
+    phone_question, chats_question = [
+        call.args[0] for call in bot.request_user_input.await_args_list
+    ]
+    assert "there is a risk" in phone_question and "bans the account" in phone_question
+    assert client.paired_with == ["972501111111"]
+    said = _said(bot)
+    assert "Link with phone number instead" in said[0] and "ABCD-1234" in said[0]
+    assert "Your groups: Family." in chats_question
+    assert _config(redis) == {"chats": ["Family", "Grandma"]}
+    assert redis.strings["whatsapp:paired:user_id=4"] == "1"
+    # The history of the wanted chat is kept, and of no other.
+    assert [m.id for m in asyncio.run(_whatsapp().messages())] == ["h1"]
+    assert said[-1] == (
+        "Spanreed reads 2 chats, and kept 1 messages of them. Not seen yet, so "
+        "check how they are written: Grandma. A person shows up once a message "
+        "of theirs comes."
+    )
+
+
+def test_setting_up_a_linked_device_only_asks_for_the_chats(redis: FakeRedis) -> None:
+    redis.strings["config:plugin:name=whatsapp:user_id=4"] = json.dumps(
+        {"chats": ["Family"]}
+    )
+    client = FakeClient(groups=GROUPS)
+
+    bot = _set_up(redis, client, "Family\nDana Levi")
+
+    (question,) = [call.args[0] for call in bot.request_user_input.await_args_list]
+    assert "Now: Family." in question
+    assert client.paired_with == []
+    assert _config(redis) == {"chats": ["Family", "Dana Levi"]}
+
+
+def test_setting_up_with_something_that_is_no_number_links_nothing(
+    redis: FakeRedis,
+) -> None:
+    client = FakeClient(linked=False)
+
+    bot = _set_up(redis, client, "later")
+
+    assert _said(bot) == ["That is not a phone number. Nothing was linked."]
+    assert client.paired_with == []
+    assert "whatsapp:paired:user_id=4" not in redis.strings
+
+
+def test_setting_up_without_entering_the_code_says_to_try_again(
+    redis: FakeRedis,
+) -> None:
+    client = FakeClient(linked=False, pairs=False)
+
+    with patch("spanreed.apis.whatsapp.PAIR_TIMEOUT_S", 0.05):
+        bot = _set_up(redis, client, "972501111111")
+
+    assert _said(bot)[-1].startswith("The code was not entered in time.")
+    assert "whatsapp:paired:user_id=4" not in redis.strings
+
+
+def test_setting_up_while_whatsapp_does_not_answer_says_so(redis: FakeRedis) -> None:
+    with patch("spanreed.apis.whatsapp.CONNECT_TIMEOUT_S", 0.05):
+        bot = _set_up(redis, FakeClient(answers=False))
+
+    assert _said(bot) == [
+        "WhatsApp can't be set up now: WhatsApp did not answer in time."
+    ]

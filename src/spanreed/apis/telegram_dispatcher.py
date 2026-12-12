@@ -38,6 +38,8 @@ from telegram.error import (
     TimedOut,
 )
 
+from spanreed.interaction.errors import seconds_of
+
 PER_CHAT_MIN_INTERVAL_S = 1.1
 BAN_FAIL_THRESHOLD_S = 60.0
 RESUME_JITTER_RANGE_S = (1.0, 10.0)
@@ -238,7 +240,9 @@ class OutboundDispatcher:
             try:
                 result = await job.run()
             except RetryAfter as e:
-                self._enter_pause(e.retry_after, f"interactive {job.description!r}")
+                self._enter_pause(
+                    seconds_of(e.retry_after), f"interactive {job.description!r}"
+                )
                 if self._banned:
                     if not job.future.done():
                         job.future.set_exception(e)
@@ -286,7 +290,7 @@ class OutboundDispatcher:
             raise
         except RetryAfter as e:
             # Keep the entry reserved; the pause delays the next attempt.
-            self._enter_pause(e.retry_after, what)
+            self._enter_pause(seconds_of(e.retry_after), what)
             return
         except (BadRequest, Forbidden):
             # Permanent (bad markup, message too long, bot blocked):
