@@ -10,6 +10,7 @@ from spanreed.apis.withings import WithingsApi
 from spanreed.apis.gmail import GmailApi
 from spanreed.apis.health_connect import HealthConnectApi
 from spanreed.web.routes import blueprint as app_blueprint
+from spanreed.web.mcp import blueprint as mcp_blueprint
 
 
 class WebUiPlugin(Plugin[None]):
@@ -24,6 +25,8 @@ class WebUiPlugin(Plugin[None]):
         app = Quart(__name__)
         # The command UI (login, command list, live conversation) at /app.
         app.register_blueprint(app_blueprint)
+        # The MCP server for agents, at /app/mcp.
+        app.register_blueprint(mcp_blueprint)
 
         # Register the `get_logs` route.
         @app.get("/")
@@ -127,8 +130,36 @@ class WebUiPlugin(Plugin[None]):
                 status, "Accepted"
             ), status
 
-        # Start the Quart app.
-        await app.run_task(debug=False, host="127.0.0.1", port=5000)
+        await serve_until_cancelled(app, host="127.0.0.1", port=5000)
+
+
+async def serve_until_cancelled(app: Quart, host: str, port: int) -> None:
+    """Serve the app until this task is cancelled, then shut it down.
+
+    The server gets its own trigger for the shutdown. Without one it
+    takes SIGINT and SIGTERM for itself, and only the web server stops
+    while the rest of Spanreed goes on (see ``spanreed.__main__``).
+
+    When the task is cancelled the server stops taking connections and
+    gives the open ones a moment to finish, and then the cancellation
+    goes on.
+    """
+    shutdown = asyncio.Event()
+
+    async def wait_for_shutdown() -> None:
+        await shutdown.wait()
+
+    server = asyncio.create_task(
+        app.run_task(
+            debug=False, host=host, port=port, shutdown_trigger=wait_for_shutdown
+        )
+    )
+    try:
+        await asyncio.shield(server)
+    except asyncio.CancelledError:
+        shutdown.set()
+        await server
+        raise
 
 
 class RedisPubSubHandler(logging.Handler):

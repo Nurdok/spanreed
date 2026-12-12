@@ -88,7 +88,8 @@ it can stand in for Telegram on a phone.
 2. Chrome menu → **Add to Home screen** → **Install**.
 3. Open the installed app and tap **🔕 Off** in the header. Allow
    notifications when asked. The button turns to **🔔 On** and a test
-   notification arrives.
+   notification arrives. On a narrow phone (up to 380px wide) the button
+   is the bell alone, **🔕** or **🔔**.
 
 Notifications are per device: turn them on in each browser or phone that
 should get them. If they arrive late, exempt Chrome from battery
@@ -461,9 +462,15 @@ the last run.
 
 **Settings → Account** holds what is about you and not a plugin: who is
 logged in, the Google link, and **Log out**. They are there, and not in the
-header, so the header fits a phone screen.
+header, so the header fits a phone screen. The header is never wider than
+the screen: on a narrow phone the notifications button is its bell alone,
+and where there is still too little room the title is cut short.
 
 ![Settings → Account on a phone](images/web-ui-account-phone.png)
+
+It also holds the access tokens of **AI agents**: an agent that connects to
+Spanreed's MCP server sends one, and can then read, run and change your
+workflows. See [Spanreed for AI agents](mcp.md).
 
 **Settings** in the header switches from the command list to a form for each
 plugin's configuration, so a setting can be changed without going through
