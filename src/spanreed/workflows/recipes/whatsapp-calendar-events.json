@@ -1,7 +1,7 @@
 {
   "id": "whatsapp-calendar-events",
   "name": "WhatsApp → calendar events",
-  "description": "Every 4 hours, reads the new messages of the WhatsApp chats you chose, has Claude find the events they agree on, and adds to Google Calendar the ones you say yes to.",
+  "description": "Every 4 hours, reads the new messages of the WhatsApp chats you said to read, has Claude find the events they agree on, and adds to Google Calendar the ones you say yes to.",
   "requires": ["whatsapp", "claude", "google-calendar"],
   "trigger": {
     "block": "whatsapp.new-messages",

@@ -36,6 +36,7 @@ import logging
 import os
 import pathlib
 import time
+import uuid
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -143,6 +144,9 @@ class _Raw:
     from_me: bool
     timestamp: int
     text: str
+    # Whether it came in the history that the phone sends a new device,
+    # and not as a message that arrived.
+    history: bool = False
 
 
 def data_dir() -> pathlib.Path:
@@ -241,6 +245,7 @@ def raws_from_history(event: Any) -> list[_Raw]:
                     from_me=bool(web.key.fromMe),
                     timestamp=_seconds(int(web.messageTimestamp)),
                     text=text,
+                    history=True,
                 )
             )
     return found
@@ -262,7 +267,9 @@ def _new_client(path: str) -> Any:
     # What the phone lists under Linked devices. The library asks for a
     # pairing code as the browser named here, so the two agree.
     props = DeviceProps(os="Spanreed", platformType=DeviceProps.CHROME)
-    return NewAClient(path, props=props)
+    # A name of its own for each connection: the library keeps its clients
+    # by name, and what it does for one that ended must not reach the next.
+    return NewAClient(path, uuid=uuid.uuid4().hex, props=props)
 
 
 class Session:
@@ -417,8 +424,13 @@ class Session:
                 return
             await asyncio.sleep(min(1.0, quiet_s - since))
 
-    async def chats(self) -> dict[str, Chat]:
-        """Return the groups of the account, and the chats that messages came in."""
+    async def chats(self, known: dict[str, Chat] | None = None) -> dict[str, Chat]:
+        """Return the groups of the account, and the chats that messages came in.
+
+        ``known`` are chats from before: a group that WhatsApp does not name
+        now keeps the name it had.
+        """
+        known = known or {}
         found: dict[str, Chat] = {}
         if not self.paired:
             # WhatsApp answers nothing about an account to a stranger.
@@ -433,8 +445,11 @@ class Session:
             if raw.chat_id in found:
                 continue
             if raw.chat_id.endswith("@" + GROUP_SERVER):
-                # A group that the list of groups does not have.
-                found[raw.chat_id] = Chat(raw.chat_id, raw.chat_id, True)
+                # A group that the list of groups does not have. Without a
+                # name from before it goes by its id, which says it has none.
+                before = known.get(raw.chat_id)
+                name = before.name if before else raw.chat_id
+                found[raw.chat_id] = Chat(raw.chat_id, name, True)
             else:
                 name, phone = await self._person(raw.chat_id)
                 found[raw.chat_id] = Chat(raw.chat_id, name, False, phone)
@@ -463,12 +478,17 @@ class Session:
             _logger.debug("No contact for a sender.", exc_info=True)
         return name or push_name or (f"+{phone}" if phone else user), phone
 
-    async def messages(self, keep: Callable[[Chat], bool]) -> list[ChatMessage]:
-        """Return the messages that arrived in the chats to keep, oldest first.
+    async def messages(
+        self,
+        keep: Callable[[Chat, bool], bool],
+        known: dict[str, Chat] | None = None,
+    ) -> list[ChatMessage]:
+        """Return the messages to keep that arrived, oldest first.
 
-        The rest is forgotten here.
+        ``keep`` gets the chat of a message and whether the message is from
+        the history of the phone. The rest is forgotten here.
         """
-        chats = await self.chats()
+        chats = await self.chats(known)
         kept: list[ChatMessage] = []
         # The name a person gave themselves comes with some of their
         # messages only: any of them names all of them.
@@ -478,7 +498,7 @@ class Session:
         names: dict[str, str] = {}
         for raw in sorted(self._raws.values(), key=lambda r: (r.timestamp, r.id)):
             chat = chats.get(raw.chat_id)
-            if chat is None or not keep(chat):
+            if chat is None or not keep(chat, raw.history):
                 continue
             if raw.from_me:
                 sender = "Me"
@@ -544,8 +564,8 @@ class WhatsApp:
         else:
             await redis_api.delete(self._key("paired"))
 
-    async def sync(self, wanted: list[str]) -> int:
-        """Connect, keep what was missed in the wanted chats, and disconnect.
+    async def sync(self, config: "UserConfig") -> int:
+        """Connect, keep what was missed, and disconnect.
 
         Return how many messages were kept. Raise ``NotPaired`` if WhatsApp
         no longer knows the device.
@@ -556,12 +576,24 @@ class WhatsApp:
                     await self.set_paired(False)
                     raise NotPaired()
                 await session.drain()
-                return await self.keep_from(session, wanted)
+                return await self.keep_from(session, config)
 
-    async def keep_from(self, session: Session, wanted: list[str]) -> int:
-        """Keep what a connection got in the wanted chats, and its chats' names."""
-        chats = await session.chats()
-        messages = await session.messages(lambda chat: chat.is_one_of(wanted))
+    async def keep_from(self, session: Session, config: "UserConfig") -> int:
+        """Keep what a connection got, and the names of its chats.
+
+        Kept are the messages of the chats that the user reads, and the
+        messages that arrived in a chat that the user was not asked about
+        yet: those wait for the answer. The history of such a chat is not
+        kept, and nothing of a chat that the user ignores.
+        """
+        known = {chat.id: chat for chat in await self.known_chats()}
+
+        def keep(chat: Chat, history: bool) -> bool:
+            standing = config.standing(chat)
+            return standing == READ or (standing == NEW and not history)
+
+        chats = await session.chats(known)
+        messages = await session.messages(keep, known)
         if chats:
             await redis_api.hset(
                 self._key("chats"),
@@ -594,13 +626,41 @@ class WhatsApp:
         chats = [Chat(**json.loads(_decode(raw))) for raw in stored.values()]
         return sorted(chats, key=lambda c: (not c.is_group, c.name.casefold()))
 
-    async def forget_chats_not_in(self, wanted: list[str]) -> None:
-        """Drop the kept messages of chats that are no longer wanted."""
-        chats = {c.id: c for c in await self.known_chats()}
+    async def _chat_of(self, message: ChatMessage, known: dict[str, Chat]) -> Chat:
+        return known.get(message.chat_id) or Chat(
+            message.chat_id, message.chat, message.is_group
+        )
+
+    async def messages_to_read(self, config: "UserConfig") -> list[ChatMessage]:
+        """Return the kept messages of the chats that the user reads."""
+        known = {chat.id: chat for chat in await self.known_chats()}
+        return [
+            m
+            for m in await self.messages()
+            if config.standing(await self._chat_of(m, known)) == READ
+        ]
+
+    async def waiting(self, config: "UserConfig") -> list[Chat]:
+        """Return the chats with kept messages that the user was not asked about.
+
+        A group that WhatsApp gave no name for is left out: there is nothing
+        to ask about it by. Oldest message first.
+        """
+        known = {chat.id: chat for chat in await self.known_chats()}
+        found: dict[str, Chat] = {}
+        for message in await self.messages():
+            chat = await self._chat_of(message, known)
+            if chat.name != chat.id and config.standing(chat) == NEW:
+                found.setdefault(chat.id, chat)
+        return list(found.values())
+
+    async def forget_ignored(self, config: "UserConfig") -> None:
+        """Drop the kept messages of the chats that the user ignores."""
+        known = {chat.id: chat for chat in await self.known_chats()}
         gone = [
             m.id
             for m in await self.messages()
-            if m.chat_id not in chats or not chats[m.chat_id].is_one_of(wanted)
+            if config.standing(await self._chat_of(m, known)) == IGNORED
         ]
         if gone:
             await redis_api.hdel(self._key("messages"), *gone)
@@ -608,10 +668,14 @@ class WhatsApp:
 
 # -- the plugin ------------------------------------------------------------------
 
-# How long the setup waits for the history that the phone sends a new device.
+# How long the setup stays connected after linking, for what the phone
+# sends a new device: the names of the contacts among it.
 SETUP_DRAIN_S = 45.0
-# How many groups the setup names when it asks which chats to read.
-GROUPS_SHOWN = 40
+# How many chats the setup names of those that are read.
+CHATS_SHOWN = 40
+
+# Where a chat stands with the user.
+READ, IGNORED, NEW = "read", "ignored", "new"
 
 _RISK = (
     "Spanreed reads WhatsApp as a linked device, the way WhatsApp Web does. "
@@ -622,22 +686,79 @@ _RISK = (
 
 @dataclass
 class UserConfig:
-    """Which chats Spanreed reads."""
+    """Which chats Spanreed reads, and which it was told to leave alone."""
 
     chats: list[str] = field(
         default_factory=list,
         metadata={
-            HELP_KEY: "The chats whose messages are kept: the name of a group "
+            HELP_KEY: "The chats whose messages are read: the name of a group "
             "or of a person as WhatsApp shows it, or a phone number with its "
-            "country code. The messages of every other chat are dropped"
+            "country code. Spanreed adds a chat here when you say to read it"
+        },
+    )
+    ignored: list[str] = field(
+        default_factory=list,
+        metadata={
+            HELP_KEY: "The chats that are not read, written the same way. "
+            "Spanreed adds a chat here when you say to ignore it. A chat "
+            "that is on neither list is asked about when a message comes"
         },
     )
 
+    def standing(self, chat: Chat) -> str:
+        """Return whether a chat is read, ignored, or not asked about yet."""
+        if chat.is_one_of(self.chats):
+            return READ
+        if chat.is_one_of(self.ignored):
+            return IGNORED
+        return NEW
 
-def chats_written(answer: str) -> list[str]:
-    """Return the chats that a user named: one on a line, or with commas."""
-    parts = answer.splitlines() if "\n" in answer.strip() else answer.split(",")
-    return [" ".join(part.split()) for part in parts if part.strip()]
+
+# The task that asks a user about new chats, while there is one.
+_asking: dict[int, "asyncio.Task[None]"] = {}
+
+
+def start_asking(user: User) -> None:
+    """Ask the user about the chats that wait for an answer, if nobody is."""
+    task = _asking.get(user.id)
+    if task is None or task.done():
+        _asking[user.id] = asyncio.ensure_future(ask_about_new_chats(user))
+
+
+async def ask_about_new_chats(user: User) -> None:
+    """Ask the user, a chat at a time, whether to read each new chat.
+
+    A new chat is one that a message arrived in and that the user neither
+    reads nor ignores. The answer goes to the plugin's settings, under the
+    name of the chat. The messages of a chat that is ignored are dropped;
+    those of a chat to read are there for the next time a workflow looks.
+    """
+    whatsapp = WhatsApp(user)
+    try:
+        bot = await UserInteractionApi.for_user(user)
+        while True:
+            config = await WhatsAppPlugin.get_config(user)
+            waiting = await whatsapp.waiting(config)
+            if not waiting:
+                return
+            chat = waiting[0]
+            what = "the group" if chat.is_group else "the chat with"
+            more = f" {len(waiting) - 1} more to ask about." if waiting[1:] else ""
+            async with bot.user_interaction():
+                choice = await bot.request_user_choice(
+                    f"WhatsApp: a message came in {what} “{chat.name}”. "
+                    f"Should Spanreed read this chat?{more}",
+                    ["Read it", "Ignore it"],
+                )
+            # Read again: the settings can have changed while the question stood.
+            config = await WhatsAppPlugin.get_config(user)
+            if config.standing(chat) == NEW:
+                (config.chats if choice == 0 else config.ignored).append(chat.name)
+                await WhatsAppPlugin.set_config(user, config)
+            await whatsapp.forget_ignored(config)
+    except Exception:
+        # Asked again the next time the device connects.
+        _logger.exception("Asking about new WhatsApp chats stopped.")
 
 
 class WhatsAppPlugin(Plugin[UserConfig]):
@@ -664,19 +785,22 @@ class WhatsAppPlugin(Plugin[UserConfig]):
 
     @classmethod
     async def ask_for_user_config(cls, user: User) -> None:
-        """Link the device if it is not linked, and ask which chats to read."""
+        """Link the device if it is not linked, and say which chats are read."""
         bot = await UserInteractionApi.for_user(user)
         whatsapp = WhatsApp(user)
         try:
             async with whatsapp.lock:
-                async with whatsapp.session() as session:
-                    if session.paired:
-                        await cls._choose_chats(user, bot, whatsapp, session)
+                if await whatsapp.is_paired():
+                    # Ask WhatsApp whether it still is.
+                    async with whatsapp.session() as session:
+                        linked = session.paired
+                    if linked:
+                        await cls._review(user, bot)
                         return
-                # Not linked. That connection is closed before anything is
-                # asked: one that is not linked lives too short to wait for
-                # an answer and then for the code to be entered.
-                await whatsapp.set_paired(False)
+                    await whatsapp.set_paired(False)
+                # The questions come before the connection: one that is not
+                # linked lives too short to wait for an answer and then for
+                # the code to be entered.
                 answer = await bot.request_user_input(
                     f"{_RISK}\n\nTo go on, send the phone number of your "
                     "WhatsApp with its country code, such as 972501234567. You "
@@ -692,7 +816,15 @@ class WhatsAppPlugin(Plugin[UserConfig]):
                 async with whatsapp.session() as session:
                     if not session.paired and not await cls._link(bot, session, phone):
                         return
-                    await cls._choose_chats(user, bot, whatsapp, session)
+                    await whatsapp.set_paired(True)
+                    # Nothing is kept of this: no chat is read yet.
+                    await session.drain(max_s=SETUP_DRAIN_S)
+            await bot.send_message(
+                "Linked. When a message comes in a chat that Spanreed has not "
+                "asked about, it asks whether to read that chat. Only the "
+                "chats you say yes to are read.",
+                parse_html=False,
+            )
         except WhatsAppError as e:
             await bot.send_message(f"WhatsApp can't be set up now: {e}")
 
@@ -712,47 +844,25 @@ class WhatsAppPlugin(Plugin[UserConfig]):
                 "for a new one."
             )
             return False
-        await bot.send_message("Linked. Looking at what your phone sends…")
         return True
 
     @classmethod
-    async def _choose_chats(
-        cls, user: User, bot: UserInteractionApi, whatsapp: WhatsApp, session: Session
-    ) -> None:
-        await whatsapp.set_paired(True)
-        await session.drain(max_s=SETUP_DRAIN_S)
-
-        chats = await session.chats()
-        groups = sorted(c.name for c in chats.values() if c.is_group)
-        before = (await cls.get_config(user)).chats
-        shown = ", ".join(groups[:GROUPS_SHOWN]) or "none found"
-        more = (
-            f", and {len(groups) - GROUPS_SHOWN} more"
-            if len(groups) > GROUPS_SHOWN
-            else ""
+    async def _review(cls, user: User, bot: UserInteractionApi) -> None:
+        """Say which chats are read, and offer to ask about all of them again."""
+        config = await cls.get_config(user)
+        read = ", ".join(config.chats[:CHATS_SHOWN]) or "none yet"
+        if len(config.chats) > CHATS_SHOWN:
+            read += f", and {len(config.chats) - CHATS_SHOWN} more"
+        choice = await bot.request_user_choice(
+            f"WhatsApp is linked. Spanreed reads: {read}. It ignores "
+            f"{len(config.ignored)} chats. A chat that is on neither list is "
+            "asked about when a message comes in it.",
+            ["Leave it so", "Forget my answers and ask again"],
         )
-        now = f"\n\nNow: {', '.join(before)}." if before else ""
-        answer = await bot.request_user_input(
-            "Which chats should Spanreed read? Only their messages are kept. "
-            "Send the names with commas between them, or one on a line: a "
-            "group by its name, a person by their name in your contacts or "
-            f"by their phone number.\n\nYour groups: {shown}{more}.{now}"
-        )
-        wanted = chats_written(answer)
-        await cls.set_config(user, UserConfig(chats=wanted))
-        kept = await whatsapp.keep_from(session, wanted)
-        await whatsapp.forget_chats_not_in(wanted)
-
-        unknown = [
-            name
-            for name in wanted
-            if not any(chat.is_one_of([name]) for chat in chats.values())
-        ]
-        said = f"Spanreed reads {len(wanted)} chats, and kept {kept} messages of them."
-        if unknown:
-            said += (
-                " Not seen yet, so check how they are written: "
-                f"{', '.join(unknown)}. A person shows up once a message of "
-                "theirs comes."
+        if choice == 1:
+            await cls.set_config(user, UserConfig())
+            await bot.send_message(
+                "Forgotten. Spanreed asks about each chat again when a "
+                "message comes in it.",
+                parse_html=False,
             )
-        await bot.send_message(said, parse_html=False)

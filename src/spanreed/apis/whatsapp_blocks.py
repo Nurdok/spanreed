@@ -23,6 +23,7 @@ from spanreed.apis.whatsapp import (
     NotPaired,
     WhatsApp,
     WhatsAppPlugin,
+    start_asking,
 )
 from spanreed.config_form import HELP_KEY, described
 from spanreed.interaction import UserInteractionApi
@@ -97,15 +98,26 @@ class ChatMessages:
     last_id: str = described("The id of the newest message")
 
 
-def _after(cursor: str | None) -> tuple[int, set[str]]:
-    """Return the time a cursor stands at, and the messages it has at that time."""
+_Mark = tuple[int, set[str]]
+
+
+def _after(cursor: str | None) -> tuple[_Mark, dict[str, _Mark]]:
+    """Return where a cursor stands: for a chat it has not seen, and for the rest.
+
+    A mark is a time, and the messages of that second that were given.
+    """
     if cursor:
         try:
             kept = json.loads(cursor)
-            return int(kept["at"]), set(kept["ids"])
-        except (ValueError, KeyError, TypeError):
+            start = (int(kept["at"]), set(kept["ids"]))
+            chats = {
+                chat: (int(mark["at"]), set(mark["ids"]))
+                for chat, mark in kept.get("chats", {}).items()
+            }
+            return start, chats
+        except (ValueError, KeyError, TypeError, AttributeError):
             _logger.warning("A WhatsApp cursor could not be read.")
-    return int(time.time()) - FIRST_LOOK_BACK_S, set()
+    return (int(time.time()) - FIRST_LOOK_BACK_S, set()), {}
 
 
 def chat_events(
@@ -116,17 +128,20 @@ def chat_events(
 ) -> tuple[list[ChatMessages], str | None]:
     """Return an event for each chat with messages after a cursor, and the next one.
 
-    The next cursor stands at the newest message. It names the messages of
-    that second, so that another one of the same second is still new.
+    The cursor stands at the newest message of each chat by itself: the
+    messages of a chat that the user said to read only now waited from
+    before, and are older than what other chats were given. A mark names
+    the messages of its second, so that another one of it is still new.
     """
-    at, had = _after(cursor)
+    start, marks = _after(cursor)
     by_chat: dict[str, list[ChatMessage]] = {}
     for message in messages:
         by_chat.setdefault(message.chat_id, []).append(message)
 
     events = []
-    newest: list[ChatMessage] = []
-    for chat in by_chat.values():
+    moved = False
+    for chat_id, chat in by_chat.items():
+        at, had = marks.get(chat_id, start)
         new = [
             m
             for m in chat
@@ -134,7 +149,10 @@ def chat_events(
         ]
         if not new:
             continue
-        newest += new
+        moved = True
+        last = new[-1].timestamp
+        ids = {m.id for m in chat if m.timestamp == last}
+        marks[chat_id] = (last, ids | had if last == at else ids)
         earlier = [m for m in chat if m not in new and m.timestamp <= new[0].timestamp]
         events.append(
             ChatMessages(
@@ -159,14 +177,19 @@ def chat_events(
                 last_id=new[-1].id,
             )
         )
-    if not newest:
+    if not moved:
         return [], None
-    last = max(m.timestamp for m in newest)
-    ids = sorted(m.id for m in messages if m.timestamp == last)
-    if last == at:
-        ids = sorted(had | set(ids))
     events.sort(key=lambda event: event.messages[0].time)
-    return events, json.dumps({"at": last, "ids": ids})
+    return events, json.dumps(
+        {
+            "at": start[0],
+            "ids": sorted(start[1]),
+            "chats": {
+                chat: {"at": at, "ids": sorted(ids)}
+                for chat, (at, ids) in sorted(marks.items())
+            },
+        }
+    )
 
 
 class NewMessages(PollTrigger[ChatFilter, ChatMessages]):
@@ -187,14 +210,17 @@ class NewMessages(PollTrigger[ChatFilter, ChatMessages]):
         whatsapp = WhatsApp(ctx.user)
         config = await WhatsAppPlugin.get_config(ctx.user)
         try:
-            await whatsapp.sync(config.chats)
+            await whatsapp.sync(config)
         except NotPaired:
             await self._tell_not_paired(ctx)
             return Poll(events=[])
         await ctx.state.set(_TOLD, "")
-        await whatsapp.forget_chats_not_in(config.chats)
+        # A chat that the user has not been asked about: its messages wait,
+        # and the question does not hold this poll up.
+        start_asking(ctx.user)
+        await whatsapp.forget_ignored(config)
 
-        messages = await whatsapp.messages()
+        messages = await whatsapp.messages_to_read(config)
         if params.chats:
             messages = [
                 m
