@@ -10,6 +10,7 @@ from spanreed.interaction import commands
 from spanreed.plugin import Plugin
 from spanreed.apis.audible import AudiblePlugin
 from spanreed.apis.google_books import GoogleBooksPlugin
+from spanreed.apis.ims import IsraelWeatherPlugin
 from spanreed.apis.obsidian import DailyNote, ObsidianPlugin
 from spanreed.plugins.health_connect import HealthConnectPlugin
 from spanreed.plugins.hevy import HevyPlugin
@@ -45,6 +46,7 @@ def _real_registry() -> BlockRegistry:
             WithingsPlugin(),
             HevyPlugin(),
             GoogleBooksPlugin(),
+            IsraelWeatherPlugin(),
             AudiblePlugin(),
             TimekillerPlugin(),
             ClaudePlugin(),

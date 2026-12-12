@@ -299,6 +299,9 @@ A step cannot have an id that templates read as something else: `if`, `not`,
 | `gmail.get-attachments` Get attachments | action | Gmail Monitor |
 | `gmail.find-links` Find links | action | Gmail Monitor |
 | `google-books.search-books` Search books | action | Google Books |
+| `israel-weather.current-weather` Get current weather | action | Israel Weather |
+| `israel-weather.forecast` Get forecast | action | Israel Weather |
+| `israel-weather.uv-index` Get UV index | action | Israel Weather |
 | `audible.get-library` Get library | action | Audible |
 | `audible.link-note` Link a note to a book | action | Audible |
 | `claude.ask` Ask Claude | action | Claude |
@@ -751,6 +754,53 @@ without regard to case.
   log in again, once, and keeps its place.
 - By hand, the workflow runs for the new emails, or for every email in the
   inbox (or the starred ones) that matches, up to 200, after asking.
+
+### Israel Weather
+
+The Israel Weather plugin reads the Israel Meteorological Service (IMS), the
+forecaster of the state: the weather now and the forecast for each hour of
+the coming days, for one of the 175 or so places the service has a page for.
+It has no settings, because the service needs no account.
+
+Every block takes a **Location**, a place as the service names it in English
+or in Hebrew (`Ramat Gan`, `רמת גן`), and a **Language** for the words it
+gives back. A name the service does not have fails the step, and says which
+names are close.
+
+- `israel-weather.current-weather` gives the weather now: the temperature and
+  what it feels like, the humidity, the wind, the chance of rain and the UV
+  index, and all of it in one line (`summary`).
+- `israel-weather.forecast` gives **today** or **tomorrow**: the weather in
+  words, the lowest and the highest temperature, what the forecaster wrote,
+  and each hour. `rain_expected` says whether an hour has a chance of rain of
+  **Rain chance** percent or more (30 unless changed), `rain_hours` when, and
+  `rain_summary` both in a line: `Rain is possible 07:00–10:00 (up to 85%
+  chance). Take an umbrella.` `days` holds every day the service has.
+- `israel-weather.uv-index` gives the highest UV index of the day, its level
+  in a word, and the hour it peaks at. `sunscreen_needed` says whether an
+  hour reaches **Sunscreen from** (3 unless changed, which is where the World
+  Health Organization says to protect the skin), `sunscreen_hours` when, and
+  `summary` both in a line.
+
+The recipe **Morning weather** sends the three lines at 07:00: the day, the
+umbrella and the sunscreen. A workflow that should only speak up when there
+is something to do continues on `{{ forecast.rain_expected or
+uv.sunscreen_needed }}`.
+
+What to know about the service:
+
+- **Of today, the hours are those still to come.** In the evening the day's
+  UV index is behind us, so `uv_max` of the UV block is 0 and no sunscreen
+  is needed. The forecast block keeps the highest of the whole day.
+- **Times are those of Israel**, and so is the day that "today" is.
+- **The weather now is worked out, not measured**: it is the service's
+  analysis for the place, renewed every ten minutes.
+- **An answer is used again for ten minutes**, so three blocks in one
+  workflow ask the service once.
+- **The address is the one the service's website reads**
+  (`https://ims.gov.il/en/city_portal/11`). It is not a documented API, and
+  may change without notice. The code that knows its shape is
+  `spanreed/apis/ims.py`.
 
 ### Writing a block
 
