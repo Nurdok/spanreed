@@ -1,4 +1,5 @@
 import asyncio
+import signal
 import traceback
 import logging
 from typing import List
@@ -68,21 +69,80 @@ def load_plugins() -> List[Plugin]:
     return core_plugins + optional_plugins
 
 
-async def run_all_tasks() -> None:
-    plugins = load_plugins()
+# The signals that stop Spanreed: what systemd sends, and Ctrl-C.
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)
+# The seconds that the plugins get to stop after a signal. systemd waits
+# longer than this before it kills the process.
+STOP_TIMEOUT_S = 20.0
 
+
+async def run_all_tasks() -> None:
+    """Run every plugin until all of them have ended, or a signal stops them."""
+    await run_plugins(load_plugins())
+
+
+async def run_plugins(plugins: List[Plugin]) -> None:
+    """Run the plugins until all of them have ended, or a signal stops them.
+
+    A signal in ``STOP_SIGNALS`` cancels the task of every plugin, so that
+    each one can clean up after itself. Stopping this way is not an error:
+    nobody is told that a plugin crashed.
+    """
     logging.info(
         f"Running {len(plugins)} plugins: "
         f"{[plugin.canonical_name() for plugin in plugins]}"
     )
 
-    results = await asyncio.gather(
-        *(plugin.run() for plugin in plugins),
-        return_exceptions=True,
-    )
+    loop = asyncio.get_running_loop()
+    tasks = [
+        asyncio.create_task(plugin.run(), name=plugin.canonical_name())
+        for plugin in plugins
+    ]
+    stopped_by: list[signal.Signals] = []
 
-    for plugin, result in zip(plugins, results):
-        if isinstance(result, BaseException):
+    def stop(received: signal.Signals) -> None:
+        logging.info(f"Received {received.name}. Stopping the plugins.")
+        stopped_by.append(received)
+        stop_requested.set()
+        for task in tasks:
+            task.cancel()
+
+    for stop_signal in STOP_SIGNALS:
+        loop.add_signal_handler(stop_signal, stop, stop_signal)
+    stop_requested = asyncio.Event()
+    stop_waiter = asyncio.create_task(stop_requested.wait())
+    try:
+        # Until every plugin has ended, or a signal has come.
+        running: set[asyncio.Task] = set(tasks)
+        while running and not stopped_by:
+            _, pending = await asyncio.wait(
+                [*running, stop_waiter], return_when=asyncio.FIRST_COMPLETED
+            )
+            running = pending - {stop_waiter}
+        if stopped_by:
+            # A plugin that is slow to stop must not hold the others, or
+            # the exit of the process, for longer than this.
+            _, stuck = await asyncio.wait(tasks, timeout=STOP_TIMEOUT_S)
+            for task in stuck:
+                logging.error(f"Plugin {task.get_name()} did not stop in time.")
+    finally:
+        stop_waiter.cancel()
+        for stop_signal in STOP_SIGNALS:
+            loop.remove_signal_handler(stop_signal)
+
+    for plugin, task in zip(plugins, tasks):
+        if not task.done():
+            continue
+        error = task.exception() if not task.cancelled() else None
+        if stopped_by:
+            if error is not None:
+                logging.error(
+                    f"Plugin {plugin.canonical_name()} failed while stopping:"
+                    f" {error!r}"
+                )
+            continue
+        result = asyncio.CancelledError() if task.cancelled() else error
+        if result is not None:
             logging.error(f"Plugin {plugin.canonical_name()} failed: {result}")
             try:
                 await _notify_plugin_failure(plugin, result)
@@ -91,7 +151,10 @@ async def run_all_tasks() -> None:
                     f"Failed to notify users about {plugin.canonical_name()} failure"
                 )
 
-    logging.error("All plugins have stopped. Exiting.")
+    if stopped_by:
+        logging.info(f"Stopped by {stopped_by[0].name}. Exiting.")
+    else:
+        logging.error("All plugins have stopped. Exiting.")
 
 
 async def _notify_plugin_failure(plugin: Plugin, error: BaseException) -> None:
