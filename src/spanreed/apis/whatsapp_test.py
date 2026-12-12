@@ -454,6 +454,9 @@ def test_setting_up_links_the_device_and_asks_which_chats_to_read(
     ]
     assert "there is a risk" in phone_question and "bans the account" in phone_question
     assert client.paired_with == ["972501111111"]
+    # The code is asked for on a connection opened after the number is known:
+    # the one that found the device unlinked would close before it is entered.
+    assert client.paired_on == [2]
     said = _said(bot)
     assert "Link with phone number instead" in said[0] and "ABCD-1234" in said[0]
     assert "Your groups: Family." in chats_question

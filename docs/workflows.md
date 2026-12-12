@@ -826,8 +826,9 @@ Setting the plugin up, in a conversation:
 
 1. It asks for the phone number of the account, and gives a **pairing
    code**. On the phone: WhatsApp → Settings → Linked devices → Link a
-   device → Link with phone number instead. The code works for three
-   minutes.
+   device → Link with phone number instead. The code works for two
+   minutes: the connection that waits for it is opened only once the number
+   is known, because one that is not linked is closed after 160 seconds.
 2. It asks **which chats to read**: a group by its name, a person by their
    name in the phone's contacts or by their number. The groups of the
    account are listed to choose from.
