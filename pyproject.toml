@@ -8,7 +8,7 @@ readme = "README.md"
 [tool.poetry.dependencies]
 python = "^3.12"
 todoist-api-python = "^3.2.1"
-python-telegram-bot = {extras = ["job-queue", "callback-data", "rate-limiter"], version = "^20.1"}
+python-telegram-bot = {extras = ["job-queue", "callback-data", "rate-limiter"], version = "^22.0"}
 redis = "*"
 python-dateutil = "*"
 pyyaml = "*"
@@ -25,6 +25,8 @@ audible = {version = "^0.10.0", python = ">=3.12,<3.13"}
 pywebpush = "^2.0"
 pygments = "^2.21.0"
 anthropic = "^2.14.0"
+neonize = "^0.12.4"
+protobuf = ">=7.36"
 
 [tool.poetry.group.test.dependencies]
 pytest = "*"

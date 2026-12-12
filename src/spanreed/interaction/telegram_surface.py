@@ -15,7 +15,7 @@ from telegram.error import RetryAfter
 
 from spanreed.interaction import engine
 from spanreed.interaction.engine import PendingPrompt, PromptKind
-from spanreed.interaction.errors import SurfaceBusyError
+from spanreed.interaction.errors import SurfaceBusyError, seconds_of
 from spanreed.interaction.surface import (
     Content,
     PromptSpec,
@@ -33,7 +33,7 @@ async def _translating(awaitable: Awaitable[T]) -> T:
     try:
         return await awaitable
     except RetryAfter as e:
-        raise SurfaceBusyError(e.retry_after) from e
+        raise SurfaceBusyError(seconds_of(e.retry_after)) from e
 
 
 class TelegramSurface(UserInteractionSurface):
