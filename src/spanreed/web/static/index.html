@@ -368,6 +368,18 @@
   .account { max-width: 720px; display: flex; flex-direction: column; gap: 14px; }
   .account h2 { font-size: 17px; margin: 0; }
   .account .row-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+  .account .agents { border-top: 1px solid var(--line); padding-top: 14px; }
+  .account .agents .field { gap: 10px; }
+  .account .tokens { display: flex; flex-direction: column; gap: 6px; }
+  .account .tokens .row-line button { margin-left: auto; }
+  #settings-main .account form.row-line { flex-direction: row; max-width: none; }
+  .account form.row-line input { flex: 1 1 180px; min-width: 0; padding: 6px 8px; border: 1px solid var(--line);
+                                 border-radius: 6px; background: var(--bg); color: var(--fg); font: inherit; }
+  .account code.copyable { font-size: 12px; padding: 3px 6px; border-radius: 6px; background: var(--bg);
+                           border: 1px solid var(--line); overflow-wrap: anywhere; user-select: all; min-width: 0; }
+  .account code.block { display: block; }
+  .account .token-made { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 8px;
+                         border: 1px solid var(--accent); }
   .account .row-line span { overflow-wrap: anywhere; }
   /* On a phone the header holds the title and the buttons, on one line. */
   @media (max-width: 720px) { #who { display: none; } header { gap: 8px; padding: 10px 12px; } }
@@ -600,7 +612,68 @@ function renderAccount() {
   const logout = el("button", "small", "Log out");
   logout.onclick = async () => { await post("logout"); location.reload(); };
   box.append(logout);
+  const agents = el("div", "agents");
+  box.append(agents);
   $("settings-main").replaceChildren(box);
+  renderAgents(agents);
+}
+
+// Access tokens for agents: an AI agent that connects to Spanreed's MCP
+// server sends one, and acts as you. A token is shown once, when it is made.
+async function renderAgents(box, made) {
+  const url = location.origin + "/app/mcp";
+  const res = await api("agent-tokens");
+  const tokens = res.ok ? (await res.json()).tokens : null;
+  const field = el("div", "field"), list = el("div", "tokens");
+  field.append(el("div", "name", "AI agents (MCP)"));
+  field.append(el("div", "help", "An AI agent can connect to Spanreed and work with your workflows: read them, " +
+    "run them, make new ones and change, turn on or off, and delete the ones you have. It connects to the address " +
+    "below and sends an access token, which stands for you."));
+  const address = el("div", "row-line");
+  address.append(el("span", "", "Server address"), el("code", "copyable", url));
+  field.append(address);
+  if (made) {
+    const once = el("div", "token-made");
+    once.setAttribute("role", "status");
+    once.append(el("strong", "", "Token “" + made.name + "”. Copy it now: it is not shown again."));
+    const line = el("div", "row-line"), code = el("code", "copyable", made.token), copy = el("button", "small", "Copy");
+    copy.onclick = async () => { await navigator.clipboard.writeText(made.token); copy.textContent = "Copied"; };
+    line.append(code, copy);
+    once.append(line, el("div", "help", "In Claude Code:"),
+      el("code", "copyable block", 'claude mcp add --transport http spanreed ' + url +
+                                   ' --header "Authorization: Bearer ' + made.token + '"'),
+      el("div", "help", "Any other agent: an MCP server of the kind “HTTP” at the address above, with the header " +
+                        "“Authorization: Bearer ” and the token."));
+    field.append(once);
+  }
+  if (tokens === null) list.append(el("div", "sys err", "Could not load the tokens."));
+  for (const token of tokens || []) {
+    const line = el("div", "row-line"), revoke = el("button", "small", "Revoke");
+    revoke.setAttribute("aria-label", "Revoke the token " + token.name);
+    revoke.onclick = async () => {
+      if (!confirm("Revoke “" + token.name + "”? The agent that uses it can no longer connect.")) return;
+      await api("agent-tokens/" + encodeURIComponent(token.id), { method: "DELETE", headers: HEADERS });
+      renderAgents(box);
+    };
+    line.append(el("span", "", token.name), el("span", "help", "made " + token.created), revoke);
+    list.append(line);
+  }
+  if (tokens && !tokens.length) list.append(el("div", "help", "No tokens yet: no agent can connect."));
+  field.append(list);
+  const form = el("form", "row-line"), name = el("input"), create = el("button", "small", "Create token");
+  name.type = "text"; name.placeholder = "A name, such as Claude Code"; name.maxLength = 60;
+  name.setAttribute("aria-label", "A name for the new token");
+  form.append(name, create);
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    create.disabled = true;
+    const answer = await post("agent-tokens", { name: name.value });
+    const body = await answer.json().catch(() => ({}));
+    if (!answer.ok) { create.disabled = false; list.append(el("div", "sys err", body.error || "That did not work.")); return; }
+    renderAgents(box, body);
+  };
+  field.append(form);
+  box.replaceChildren(field);
 }
 
 // --- Push notifications: this device's subscription. ---

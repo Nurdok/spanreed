@@ -34,7 +34,7 @@ from spanreed.interaction.web_surface import SURFACE_NAME, WebSurface, read_inbo
 from spanreed.plugin import Plugin
 from spanreed.plugins.workflows import WorkflowsPlugin
 from spanreed.user import User
-from spanreed.web import auth, google_auth, push
+from spanreed.web import agent_tokens, auth, google_auth, push
 from spanreed.workflows import editing as workflow_editing
 from spanreed.workflows import conditions as workflow_conditions
 from spanreed.workflows import sharing as workflow_sharing
@@ -330,6 +330,52 @@ async def logout() -> Any:
     response = jsonify({"ok": True})
     response.delete_cookie(auth.SESSION_COOKIE, path="/app")
     return response
+
+
+# ---------------------------------------------------------------------------
+# Access tokens for agents (see ``spanreed.web.mcp``)
+# ---------------------------------------------------------------------------
+
+
+def _token_view(kept: agent_tokens.AgentToken) -> dict[str, str]:
+    return {"id": kept.id, "name": kept.name, "created": kept.created}
+
+
+@blueprint.get("/api/agent-tokens")
+@api_auth
+async def list_agent_tokens() -> Any:
+    """Return what is kept of the user's tokens: never a token itself."""
+    user: User = g.user
+    kept = await agent_tokens.listed(user.id)
+    return _no_store(jsonify({"tokens": [_token_view(token) for token in kept]}))
+
+
+@blueprint.post("/api/agent-tokens")
+@api_auth
+async def create_agent_token() -> Any:
+    """Make a token, and return it this once."""
+    user: User = g.user
+    body = await request.get_json(silent=True) or {}
+    name = body.get("name", "")
+    if not isinstance(name, str):
+        return jsonify({"error": "The name of a token is a text."}), 400
+    try:
+        kept, token = await agent_tokens.create(user.id, name)
+    except agent_tokens.TooManyTokens as e:
+        return jsonify({"error": str(e)}), 409
+    _logger.info(f"User {user.id} made an access token for an agent.")
+    return _no_store(jsonify({**_token_view(kept), "token": token})), 201
+
+
+@blueprint.delete("/api/agent-tokens/<token_id>")
+@api_auth
+async def revoke_agent_token(token_id: str) -> Any:
+    """Make a token stop working."""
+    user: User = g.user
+    if not await agent_tokens.revoke(user.id, token_id):
+        return jsonify({"error": "There is no such token."}), 404
+    _logger.info(f"User {user.id} revoked an access token of an agent.")
+    return jsonify({"revoked": token_id})
 
 
 # ---------------------------------------------------------------------------

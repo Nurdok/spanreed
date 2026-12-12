@@ -13,7 +13,8 @@ the blocks of the user's plugins. The web UI shows a workflow's steps and the
 history of its runs, turns it on and off, runs it and edits it (see
 [web-ui.md](web-ui.md#workflows)). The chat command **Manage workflows**
 lists, switches and runs workflows, and also adds one from a recipe and
-deletes one. Editing is in the web UI only.
+deletes one. Editing is in the web UI, or by an AI agent that connects to
+Spanreed's MCP server (see [mcp.md](mcp.md)).
 
 ## The parts
 
