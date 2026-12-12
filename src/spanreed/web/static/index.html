@@ -30,7 +30,8 @@
   body { margin: 0; background: var(--bg); color: var(--fg);
          font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
   button { font: inherit; cursor: pointer; }
-  .app { height: 100%; display: grid; grid-template-rows: auto 1fr; }
+  /* The one column is as wide as the screen, whatever is in it. */
+  .app { height: 100%; display: grid; grid-template-rows: auto 1fr; grid-template-columns: minmax(0, 1fr); }
   header { display: flex; align-items: center; gap: 12px; padding: 10px 16px;
            border-bottom: 1px solid var(--line); background: var(--card); }
   header h1 { font-size: 17px; margin: 0; flex: 1; }
@@ -363,8 +364,9 @@
     .lane .join { width: auto; height: 16px; }
     .lane .join::before { left: 50%; right: auto; top: 0; bottom: 0; border-top: 0; border-left: 2px solid var(--line); }
   }
-  /* The header must never be wider than the screen: the title gives way. */
-  header h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* The header must never be wider than the screen: the title gives way,
+     and after it the word that the connection is lost. */
+  header h1, header .conn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .account { max-width: 720px; display: flex; flex-direction: column; gap: 14px; }
   .account h2 { font-size: 17px; margin: 0; }
   .account .row-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
@@ -383,6 +385,10 @@
   .account .row-line span { overflow-wrap: anywhere; }
   /* On a phone the header holds the title and the buttons, on one line. */
   @media (max-width: 720px) { #who { display: none; } header { gap: 8px; padding: 10px 12px; } }
+  /* On a narrow phone the buttons leave the title too little room: the
+     notifications button is its bell alone, and the ☰ stands closer. */
+  @media (max-width: 400px) { #drawer-toggle { padding: 2px 4px; margin-right: -4px; } }
+  @media (max-width: 380px) { header { gap: 6px; } #push-toggle .push-label { display: none; } }
   /* On a phone the messages fill the screen, and the list on the left
      (commands, or the plugins in Settings) is a drawer that slides in. */
   #drawer-toggle { display: none; font-size: 22px; line-height: 1; padding: 2px 6px; color: var(--fg); }
@@ -689,8 +695,11 @@ function keyBytes(base64url) {
 function renderPushToggle(on, note) {
   const button = $("push-toggle");
   button.hidden = false;
-  button.textContent = note || (on ? "🔔 On" : "🔕 Off");
+  // The word is in a span of its own: a narrow phone shows the bell alone.
+  if (note) button.textContent = note;
+  else button.replaceChildren(on ? "🔔" : "🔕", el("span", "push-label", on ? " On" : " Off"));
   button.title = on ? "Notifications are on for this device" : "Turn on notifications for this device";
+  button.setAttribute("aria-label", button.title);
   button.onclick = on ? disablePush : enablePush;
 }
 
