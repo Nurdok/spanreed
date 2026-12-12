@@ -6,7 +6,9 @@ JSON in the response. The server keeps nothing between two requests, so
 there is no session and no stream to listen on (``GET`` is refused).
 
 Who the agent acts for is the user of the access token it sends
-(``Authorization: Bearer …``, see ``spanreed.web.agent_tokens``). What it
+(``Authorization: Bearer …``): one the user made and pasted into the agent
+(``spanreed.web.agent_tokens``), or one the agent got by itself after the
+user allowed it (``spanreed.web.oauth``). What it
 can do is the tools of ``spanreed.workflows.agent_tools``.
 """
 
@@ -21,7 +23,7 @@ from quart import Blueprint, Response, jsonify, request
 from spanreed.plugin import Plugin
 from spanreed.plugins.workflows import WorkflowsPlugin
 from spanreed.user import User
-from spanreed.web import agent_tokens
+from spanreed.web import agent_tokens, oauth, oauth_routes
 from spanreed.workflows import agent_tools
 from spanreed.workflows.engine import WorkflowEngine
 
@@ -65,7 +67,9 @@ async def _user() -> User | None:
     kind, _, token = request.headers.get("Authorization", "").partition(" ")
     if kind.lower() != "bearer":
         return None
-    user_id = await agent_tokens.user_id_for(token.strip())
+    token = token.strip()
+    # What an app got by itself (OAuth), or what the user pasted into one.
+    user_id = await oauth.user_id_for(token) or await agent_tokens.user_id_for(token)
     if user_id is None:
         return None
     try:
@@ -174,7 +178,11 @@ async def handle() -> Any:
     if user is None:
         response = jsonify({"error": "Send an access token: Authorization: Bearer …"})
         response.status_code = 401
-        response.headers["WWW-Authenticate"] = 'Bearer realm="Spanreed"'
+        # Where an app that can sign in by itself reads how (RFC 9728).
+        response.headers["WWW-Authenticate"] = (
+            'Bearer realm="Spanreed", '
+            f'resource_metadata="{oauth_routes.resource_metadata_url()}"'
+        )
         return response
     if len(await request.get_data()) > MAX_BODY:
         return jsonify(_error(None, INVALID_REQUEST, "The request is too large.")), 413

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spanreed</title>
+<style>
+  :root { --bg: #f6f5f2; --card: #fff; --fg: #1d1d1b; --muted: #6b6a66; --line: #e2e0da; --accent: #3b5bdb; --accent-fg: #fff; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161615; --card: #1f1f1e; --fg: #ecebe7; --muted: #9a9993; --line: #2f2f2d; --accent: #7b93f0; --accent-fg: #10121a; }
+  }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--fg);
+         font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; padding: 16px; box-sizing: border-box; }
+  main { box-sizing: border-box; width: 100%; max-width: 420px; background: var(--card); border: 1px solid var(--line);
+         border-radius: 12px; padding: 28px; }
+  h1 { margin: 0 0 8px; font-size: 20px; }
+  p { color: var(--muted); margin: 8px 0 16px; }
+  code { overflow-wrap: anywhere; color: var(--fg); }
+  form { display: flex; gap: 10px; margin-top: 20px; }
+  button { flex: 1; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card);
+           color: var(--fg); font: inherit; font-weight: 600; cursor: pointer; }
+  button.allow { border-color: var(--accent); background: var(--accent); color: var(--accent-fg); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Connect an app</h1>
+  <p><b>{{app}}</b> asks to connect to your Spanreed, as <b>{{user}}</b>.</p>
+  <p>It will be able to read, run, create, change, turn on and off, and delete your workflows.</p>
+  <p class="where">If you allow it, you are sent to <code>{{host}}</code>. Allow it only if you started this from that app: the name above is what the app calls itself.</p>
+  <form method="post" action="/app/oauth/authorize">
+    {{fields}}
+    <button type="submit" name="decision" value="allow" class="allow">Allow</button>
+    <button type="submit" name="decision" value="deny">Cancel</button>
+  </form>
+</main>
+</body>
+</html>

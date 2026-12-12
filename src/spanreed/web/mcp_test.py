@@ -6,7 +6,7 @@ import json
 from typing import Any, AsyncIterator
 from unittest.mock import patch
 
-from spanreed.web import agent_tokens, mcp, workflow_routes_test
+from spanreed.web import agent_tokens, mcp, oauth_routes, workflow_routes_test
 from spanreed.web.routes_test import H, OTHER_USER_ID, USER_ID, _login
 from spanreed.web.workflow_routes_test import _install, _workflows_app
 from spanreed.workflows import store
@@ -36,7 +36,10 @@ async def _mcp_app(
     """Serve the MCP server too, and yield the headers of an agent of the user."""
     async with _workflows_app(running) as (client, engine, _):
         client.app.register_blueprint(mcp.blueprint)
-        with patch("spanreed.web.agent_tokens.redis_api", new=store.redis_api):
+        client.app.register_blueprint(oauth_routes.blueprint)
+        with patch("spanreed.web.agent_tokens.redis_api", new=store.redis_api), patch(
+            "spanreed.web.oauth.redis_api", new=store.redis_api
+        ):
             _, token = await agent_tokens.create(USER_ID, "Test agent")
             yield client, engine, {"Authorization": f"Bearer {token}"}
 

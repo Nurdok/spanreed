@@ -11,6 +11,7 @@ from spanreed.apis.gmail import GmailApi
 from spanreed.apis.health_connect import HealthConnectApi
 from spanreed.web.routes import blueprint as app_blueprint
 from spanreed.web.mcp import blueprint as mcp_blueprint
+from spanreed.web.oauth_routes import blueprint as oauth_blueprint
 
 
 class WebUiPlugin(Plugin[None]):
@@ -27,6 +28,8 @@ class WebUiPlugin(Plugin[None]):
         app.register_blueprint(app_blueprint)
         # The MCP server for agents, at /app/mcp.
         app.register_blueprint(mcp_blueprint)
+        # How an app signs in to it by itself (OAuth), partly at /.well-known.
+        app.register_blueprint(oauth_blueprint)
 
         # Register the `get_logs` route.
         @app.get("/")

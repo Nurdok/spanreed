@@ -629,12 +629,14 @@ function renderAccount() {
 async function renderAgents(box, made) {
   const url = location.origin + "/app/mcp";
   const res = await api("agent-tokens");
-  const tokens = res.ok ? (await res.json()).tokens : null;
+  const data = res.ok ? await res.json() : null;
+  const tokens = data ? data.tokens : null, connections = data ? data.connections || [] : [];
   const field = el("div", "field"), list = el("div", "tokens");
   field.append(el("div", "name", "AI agents (MCP)"));
   field.append(el("div", "help", "An AI agent can connect to Spanreed and work with your workflows: read them, " +
     "run them, make new ones and change, turn on or off, and delete the ones you have. It connects to the address " +
-    "below and sends an access token, which stands for you."));
+    "below. An app that takes a connector, such as Claude, needs only the address: it sends you here to allow it. " +
+    "Any other agent sends an access token that you make below. Both stand for you."));
   const address = el("div", "row-line");
   address.append(el("span", "", "Server address"), el("code", "copyable", url));
   field.append(address);
@@ -652,6 +654,17 @@ async function renderAgents(box, made) {
                         "“Authorization: Bearer ” and the token."));
     field.append(once);
   }
+  for (const app of connections) {
+    const line = el("div", "row-line"), end = el("button", "small", "Disconnect");
+    end.setAttribute("aria-label", "Disconnect " + app.name);
+    end.onclick = async () => {
+      if (!confirm("Disconnect “" + app.name + "”? It can no longer reach your workflows until you allow it again.")) return;
+      await api("agent-connections/" + encodeURIComponent(app.id), { method: "DELETE", headers: HEADERS });
+      renderAgents(box);
+    };
+    line.append(el("span", "", app.name), el("span", "help", "connected " + app.created), end);
+    list.append(line);
+  }
   if (tokens === null) list.append(el("div", "sys err", "Could not load the tokens."));
   for (const token of tokens || []) {
     const line = el("div", "row-line"), revoke = el("button", "small", "Revoke");
@@ -664,7 +677,7 @@ async function renderAgents(box, made) {
     line.append(el("span", "", token.name), el("span", "help", "made " + token.created), revoke);
     list.append(line);
   }
-  if (tokens && !tokens.length) list.append(el("div", "help", "No tokens yet: no agent can connect."));
+  if (tokens && !tokens.length && !connections.length) list.append(el("div", "help", "Nothing is connected, and there are no tokens."));
   field.append(list);
   const form = el("form", "row-line"), name = el("input"), create = el("button", "small", "Create token");
   name.type = "text"; name.placeholder = "A name, such as Claude Code"; name.maxLength = 60;
