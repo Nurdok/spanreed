@@ -119,8 +119,9 @@ def _poll(
         "spanreed.apis.whatsapp_blocks.WhatsApp",
         sync=sync,
         messages=AsyncMock(return_value=messages),
-        forget_chats_not_in=AsyncMock(),
-    ), patch(
+        forget_ignored=AsyncMock(),
+        known_chats=AsyncMock(return_value=[]),
+    ), patch("spanreed.apis.whatsapp_blocks.start_asking", new=MagicMock()), patch(
         "spanreed.apis.whatsapp_blocks.WhatsAppPlugin.get_config",
         new=AsyncMock(return_value=UserConfig(chats=list(wanted))),
     ), patch(
@@ -169,8 +170,29 @@ def test_each_chat_with_new_messages_is_an_event_with_all_of_them() -> None:
         1,
         "",
     )
-    # The cursor stands at the newest message of all.
-    assert json.loads(cursor or "") == {"at": T + 60, "ids": ["m3"]}
+    # The cursor stands at the newest message of each chat by itself, and
+    # keeps where a chat that it has not seen starts.
+    assert json.loads(cursor or "") == {
+        "at": T - 3600,
+        "ids": [],
+        "chats": {
+            FAMILY: {"at": T + 60, "ids": ["m3"]},
+            DANA: {"at": T + 30, "ids": ["m4"]},
+        },
+    }
+
+
+def test_a_chat_that_is_read_only_now_gives_what_waited_in_it() -> None:
+    # Family was given up to m3. Dana's message is older than that, and
+    # waited until the user said to read the chat.
+    _, cursor = chat_events(FAMILY_CHAT, _cursor(T - 3600), UTC, NOW)
+
+    events, after = chat_events(FAMILY_CHAT + DANA_CHAT, cursor, UTC, NOW)
+
+    (dana,) = events
+    assert (dana.chat, [m.text for m in dana.messages]) == ("Dana Levi", ["Bring wine"])
+    assert json.loads(after or "")["chats"][FAMILY] == {"at": T + 60, "ids": ["m3"]}
+    assert chat_events(FAMILY_CHAT + DANA_CHAT, after, UTC, NOW) == ([], None)
 
 
 def test_a_message_of_the_second_of_the_cursor_is_new_if_it_was_not_there() -> None:
@@ -181,7 +203,9 @@ def test_a_message_of_the_second_of_the_cursor_is_new_if_it_was_not_there() -> N
     (family,) = events
     assert [m.text for m in family.messages] == ["Me too"]
     assert "Yes, at ours" in family.earlier
-    assert json.loads(cursor or "") == {"at": T + 60, "ids": ["m3", "m5"]}
+    assert json.loads(cursor or "")["chats"] == {
+        FAMILY: {"at": T + 60, "ids": ["m3", "m5"]}
+    }
 
 
 def test_nothing_new_is_no_event_and_leaves_the_cursor_alone() -> None:
@@ -201,8 +225,12 @@ def test_the_first_poll_looks_back_a_day() -> None:
     ]
     assert family.earlier == "[2026-12-05 18:00] Dana Levi: Last week"
     # The device connects for the chats of the plugin.
-    sync.assert_awaited_once_with(["Family", "Dana Levi"])
-    assert json.loads(found.cursor) == {"at": T + 60, "ids": ["m3"]}
+    sync.assert_awaited_once_with(UserConfig(chats=["Family", "Dana Levi"]))
+    assert json.loads(found.cursor) == {
+        "at": T + 600 - 86400,
+        "ids": [],
+        "chats": {FAMILY: {"at": T + 60, "ids": ["m3"]}},
+    }
 
 
 def test_a_cursor_that_cannot_be_read_is_taken_as_none() -> None:
@@ -330,8 +358,9 @@ def _calendar_events(
         "spanreed.apis.whatsapp_blocks.WhatsApp",
         sync=AsyncMock(return_value=3),
         messages=AsyncMock(return_value=FAMILY_CHAT),
-        forget_chats_not_in=AsyncMock(),
-    ), patch(
+        forget_ignored=AsyncMock(),
+        known_chats=AsyncMock(return_value=[]),
+    ), patch("spanreed.apis.whatsapp_blocks.start_asking", new=MagicMock()), patch(
         "spanreed.apis.whatsapp_blocks.WhatsAppPlugin.get_config",
         new=AsyncMock(return_value=UserConfig(chats=["Family"])),
     ), patch(

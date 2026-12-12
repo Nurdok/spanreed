@@ -822,22 +822,35 @@ the Go library `whatsmeow` that runs inside Spanreed.
 can be banned. Reading only, from one personal account, is rarely acted
 on, but the risk is the user's, and setting the plugin up says so first.
 
-Setting the plugin up, in a conversation:
+Setting the plugin up, in a conversation: it asks for the phone number of
+the account, and gives a **pairing code**. On the phone: WhatsApp → Settings → Linked devices → Link a device
+→ Link with phone number instead. The code works for two minutes: the
+connection that waits for it is opened only once the number is known,
+because one that is not linked is closed after 160 seconds.
 
-1. It asks for the phone number of the account, and gives a **pairing
-   code**. On the phone: WhatsApp → Settings → Linked devices → Link a
-   device → Link with phone number instead. The code works for two
-   minutes: the connection that waits for it is opened only once the number
-   is known, because one that is not linked is closed after 160 seconds.
-2. It asks **which chats to read**: a group by its name, a person by their
-   name in the phone's contacts or by their number. The groups of the
-   account are listed to choose from.
+Nothing is read then. **A chat is asked about when a message comes in
+it**: "a message came in the group “Family”. Should Spanreed read this
+chat?", with Read it and Ignore it. An account has hundreds of chats, and
+most of them are never to be read, so there is no list to choose from.
 
-**Only the chosen chats are kept.** A message of any other chat is dropped
-when it arrives, before anything is stored. Of the chosen chats, the text
-of each message is kept for two weeks, in Redis. A picture, a voice note
-or a sticker is not kept: only words, and the caption of a picture, a
-video or a document.
+- The answer goes to the plugin's settings, under the name of the chat:
+  **Chats** for the ones to read, **Ignored** for the rest. Either list can
+  be edited by hand: a group by its name, a person by their name in the
+  phone's contacts or by their number. A chat that is on neither is asked
+  about again.
+- The questions come one at a time, after the device connected, and do not
+  hold a workflow up. **The messages of a chat that waits for its answer
+  are kept until then**, so a chat that gets a yes is read from the message
+  that made Spanreed ask, at the next poll.
+- A chat is asked about for a message that arrives, not for the history
+  that the phone sends a new device.
+- Setting the plugin up again when it is linked says which chats are read,
+  and can forget all the answers.
+
+**Only the chats that get a yes are read.** Of an ignored chat nothing is
+stored. Of the others, the text of each message is kept for two weeks, in
+Redis. A picture, a voice note or a sticker is not kept: only words, and
+the caption of a picture, a video or a document.
 
 `whatsapp.new-messages` connects at its interval (4 hours unless changed),
 takes what the device missed, and disconnects. The device is not connected
@@ -875,8 +888,8 @@ What to know:
   offline for about two weeks, or when the user removes it under Linked
   devices. The trigger then says so once, and finds nothing until the
   plugin is set up again.
-- **A person is found once a message of theirs comes.** A group is known
-  from the start. The setup says which of the chosen names it has not seen.
+- **A group that WhatsApp gives no name for is not asked about**, since
+  there is nothing to ask by. Its messages wait until a connection names it.
 - **The keys of the device are a file**, `whatsapp/user-{id}.db` in
   `SPANREED_DATA_DIR` (`~/.spanreed` unless set). Whoever has the file can
   read the account's messages: it is not in Redis, and not in a backup of
