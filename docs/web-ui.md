@@ -4,7 +4,7 @@
 and the Obsidian palette, in a browser. It exists for when Telegram flood
 control blocks the bot: a command started here never touches Telegram.
 
-![Web UI on desktop, mid-flow in Sync steps](images/web-ui-desktop.png)
+![Web UI on desktop, mid-flow in Manage workflows](images/web-ui-desktop.png)
 
 On a phone the messages fill the screen. The command list is a drawer: tap
 ☰ or swipe right to pull it out, and it closes when you pick a command. In
@@ -470,6 +470,11 @@ plugin's configuration, so a setting can be changed without going through
 the plugin's chat setup again.
 
 ![Plugin settings form](images/web-ui-settings.png)
+
+What a plugin used to do with its settings (email rules, recurring
+payments, habits) is a workflow now, and is edited under **Workflows**. What
+is left in a plugin's settings is what connects it to its service, which is
+often only an API key.
 
 - **Generated from the config dataclass.** `spanreed.config_form` reads the
   type hints of the plugin's `UserConfig` and describes it as a form: text,
