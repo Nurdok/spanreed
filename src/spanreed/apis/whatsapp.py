@@ -60,8 +60,11 @@ SYNC_TIMEOUT_S = 60.0
 QUIET_S = 8.0
 # The longest that one connection takes messages for.
 DRAIN_MAX_S = 300.0
-# How long the user has to enter the pairing code on the phone.
-PAIR_TIMEOUT_S = 180.0
+# How long the user has to enter the pairing code on the phone. The library
+# closes a connection that is not linked 160 seconds after it opens, and a
+# code entered after that fails on the phone, so the code is asked for right
+# after connecting and the wait ends before the connection does.
+PAIR_TIMEOUT_S = 140.0
 
 GROUP_SERVER = "g.us"
 PHONE_SERVER = "s.whatsapp.net"
@@ -247,13 +250,19 @@ def _new_client(path: str) -> Any:
     """Return a client of the library for a file of keys."""
     # Imported here: loading the library loads its Go code.
     from neonize.aioze.client import NewAClient
+    from neonize.proto.waCompanionReg.WAWebProtobufsCompanionReg_pb2 import (
+        DeviceProps,
+    )
 
     # The library logs what the Go code says at the level of its own
     # logger. Below a warning that holds what is sent and received.
     for name in ("neonize", "neonize.utils.log", "whatsmeow", "Whatsmeow"):
         logging.getLogger(name).setLevel(logging.WARNING)
 
-    return NewAClient(path)
+    # What the phone lists under Linked devices. The library asks for a
+    # pairing code as the browser named here, so the two agree.
+    props = DeviceProps(os="Spanreed", platformType=DeviceProps.CHROME)
+    return NewAClient(path, props=props)
 
 
 class Session:
@@ -661,40 +670,55 @@ class WhatsAppPlugin(Plugin[UserConfig]):
         try:
             async with whatsapp.lock:
                 async with whatsapp.session() as session:
-                    await cls._set_up(user, bot, whatsapp, session)
+                    if session.paired:
+                        await cls._choose_chats(user, bot, whatsapp, session)
+                        return
+                # Not linked. That connection is closed before anything is
+                # asked: one that is not linked lives too short to wait for
+                # an answer and then for the code to be entered.
+                await whatsapp.set_paired(False)
+                answer = await bot.request_user_input(
+                    f"{_RISK}\n\nTo go on, send the phone number of your "
+                    "WhatsApp with its country code, such as 972501234567. You "
+                    "then get a code to enter in WhatsApp within two minutes, "
+                    "so have the phone at hand."
+                )
+                phone = "".join(c for c in answer if c.isdigit())
+                if len(phone) < 7:
+                    await bot.send_message(
+                        "That is not a phone number. Nothing was linked."
+                    )
+                    return
+                async with whatsapp.session() as session:
+                    if not session.paired and not await cls._link(bot, session, phone):
+                        return
+                    await cls._choose_chats(user, bot, whatsapp, session)
         except WhatsAppError as e:
             await bot.send_message(f"WhatsApp can't be set up now: {e}")
 
     @classmethod
-    async def _set_up(
+    async def _link(cls, bot: UserInteractionApi, session: Session, phone: str) -> bool:
+        """Give the user a pairing code, and return whether they entered it."""
+        code = await session.pair(phone)
+        await bot.send_message(
+            "On your phone, open WhatsApp → Settings → Linked devices → "
+            "Link a device → Link with phone number instead, and enter "
+            f"this code in the next two minutes:\n\n{code}",
+            parse_html=False,
+        )
+        if not await session.wait_paired():
+            await bot.send_message(
+                "The code was not entered in time. Set the plugin up again "
+                "for a new one."
+            )
+            return False
+        await bot.send_message("Linked. Looking at what your phone sends…")
+        return True
+
+    @classmethod
+    async def _choose_chats(
         cls, user: User, bot: UserInteractionApi, whatsapp: WhatsApp, session: Session
     ) -> None:
-        if not session.paired:
-            await whatsapp.set_paired(False)
-            answer = await bot.request_user_input(
-                f"{_RISK}\n\nTo go on, send the phone number of your WhatsApp "
-                "with its country code, such as 972501234567."
-            )
-            phone = "".join(c for c in answer if c.isdigit())
-            if len(phone) < 7:
-                await bot.send_message(
-                    "That is not a phone number. Nothing was linked."
-                )
-                return
-            code = await session.pair(phone)
-            await bot.send_message(
-                "On your phone, open WhatsApp → Settings → Linked devices → "
-                "Link a device → Link with phone number instead, and enter "
-                f"this code in the next three minutes:\n\n{code}",
-                parse_html=False,
-            )
-            if not await session.wait_paired():
-                await bot.send_message(
-                    "The code was not entered in time. Set the plugin up again "
-                    "for a new one."
-                )
-                return
-            await bot.send_message("Linked. Looking at what your phone sends…")
         await whatsapp.set_paired(True)
         await session.drain(max_s=SETUP_DRAIN_S)
 

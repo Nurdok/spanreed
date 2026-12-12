@@ -120,9 +120,13 @@ class FakeClient:
         self.path = ""
         self.paired_with: list[str] = []
         self.stopped = asyncio.Event()
+        self.connections = 0
+        # How many connections there were when a pairing code was asked for.
+        self.paired_on: list[int] = []
 
     def __call__(self, path: str) -> "FakeClient":
         self.path = path
+        self.stopped = asyncio.Event()
         return self
 
     async def _fire(self, name: str, event: Any = None) -> None:
@@ -142,6 +146,8 @@ class FakeClient:
         await self._fire("OfflineSyncCompletedEv", events.OfflineSyncCompletedEv())
 
     async def connect(self) -> "asyncio.Task[None]":
+        self.connections += 1
+
         async def run() -> None:
             if not self.answers:
                 pass
@@ -158,6 +164,7 @@ class FakeClient:
 
     async def PairPhone(self, phone: str, show_push_notification: bool) -> str:
         self.paired_with.append(phone)
+        self.paired_on.append(self.connections)
         if self.pairs:
             self.linked = True
             asyncio.ensure_future(self._hand_over())
