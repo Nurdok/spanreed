@@ -17,6 +17,7 @@ import asyncio
 import dataclasses
 import functools
 import html
+import re
 import json
 import logging
 import uuid
@@ -34,7 +35,7 @@ from spanreed.interaction.web_surface import SURFACE_NAME, WebSurface, read_inbo
 from spanreed.plugin import Plugin
 from spanreed.plugins.workflows import WorkflowsPlugin
 from spanreed.user import User
-from spanreed.web import agent_tokens, auth, google_auth, push
+from spanreed.web import agent_tokens, auth, google_auth, oauth, push
 from spanreed.workflows import editing as workflow_editing
 from spanreed.workflows import conditions as workflow_conditions
 from spanreed.workflows import sharing as workflow_sharing
@@ -116,8 +117,19 @@ _GOOGLE_BUTTON = (
 )
 
 
-async def _login_page(error: str | None = None, status: int = 200) -> Response:
+# Where to go once logged in, for one who was sent here by an app that asks
+# to connect (see ``spanreed.web.oauth_routes``): the query of that request.
+RETURN_COOKIE = "spanreed_oauth_return"
+RETURN_TTL_S = 15 * 60
+_QUERY = re.compile(r"[A-Za-z0-9%&=._~+*-]{1,4000}")
+
+
+async def _login_page(
+    error: str | None = None, status: int = 200, note: str | None = None
+) -> Response:
     page = _page("login.html")
+    if note is not None:
+        page = page.replace("<!--error-->", f"<p>{html.escape(note)}</p><!--error-->")
     if await google_auth.is_configured():
         page = page.replace("<!--google-->", _GOOGLE_BUTTON)
     if error is not None:
@@ -183,8 +195,15 @@ async def _invalid_link_page() -> Response:
 
 
 def _session_response(session_id: str) -> Any:
-    """Redirect to the app with a new session cookie set."""
-    response = redirect("/app/", code=303)
+    """Redirect to the app with a new session cookie set.
+
+    One who came to connect an app goes back to that question instead.
+    """
+    back = request.cookies.get(RETURN_COOKIE, "")
+    if _QUERY.fullmatch(back):
+        response = redirect(f"/app/oauth/authorize?{back}", code=303)
+    else:
+        response = redirect("/app/", code=303)
     response.set_cookie(
         auth.SESSION_COOKIE,
         session_id,
@@ -194,6 +213,9 @@ def _session_response(session_id: str) -> Any:
         httponly=True,
         samesite="Lax",
     )
+    if back:
+        # The way back is for this once.
+        response.delete_cookie(RETURN_COOKIE, path="/app")
     return response
 
 
@@ -347,7 +369,19 @@ async def list_agent_tokens() -> Any:
     """Return what is kept of the user's tokens: never a token itself."""
     user: User = g.user
     kept = await agent_tokens.listed(user.id)
-    return _no_store(jsonify({"tokens": [_token_view(token) for token in kept]}))
+    connected = await oauth.connections(user.id)
+    return _no_store(
+        jsonify(
+            {
+                "tokens": [_token_view(token) for token in kept],
+                # The apps the user allowed to connect by themselves.
+                "connections": [
+                    {"id": c.id, "name": c.name, "created": c.created}
+                    for c in connected
+                ],
+            }
+        )
+    )
 
 
 @blueprint.post("/api/agent-tokens")
@@ -376,6 +410,17 @@ async def revoke_agent_token(token_id: str) -> Any:
         return jsonify({"error": "There is no such token."}), 404
     _logger.info(f"User {user.id} revoked an access token of an agent.")
     return jsonify({"revoked": token_id})
+
+
+@blueprint.delete("/api/agent-connections/<connection_id>")
+@api_auth
+async def end_agent_connection(connection_id: str) -> Any:
+    """Disconnect an app that the user had allowed."""
+    user: User = g.user
+    if not await oauth.disconnect(user.id, connection_id):
+        return jsonify({"error": "There is no such connection."}), 404
+    _logger.info(f"User {user.id} disconnected an app.")
+    return jsonify({"disconnected": connection_id})
 
 
 # ---------------------------------------------------------------------------

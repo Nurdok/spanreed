@@ -465,9 +465,10 @@ header, so the header fits a phone screen.
 
 ![Settings → Account on a phone](images/web-ui-account-phone.png)
 
-It also holds the access tokens of **AI agents**: an agent that connects to
-Spanreed's MCP server sends one, and can then read, run and change your
-workflows. See [Spanreed for AI agents](mcp.md).
+It also holds what **AI agents** connect with: the apps you allowed to
+connect to Spanreed's MCP server (such as Claude, as a connector), and the
+access tokens you made for other agents. Either lets an agent read, run and
+change your workflows. See [Spanreed for AI agents](mcp.md).
 
 **Settings** in the header switches from the command list to a form for each
 plugin's configuration, so a setting can be changed without going through

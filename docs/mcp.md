@@ -9,9 +9,37 @@ on and off, and delete them.
 | --- | --- |
 | Address | `https://<your Spanreed>/app/mcp` (the page shows yours) |
 | Transport | Streamable HTTP |
-| Sign-in | an access token, sent as `Authorization: Bearer <token>` |
+| Sign-in | OAuth (the app sends you to Spanreed to allow it), or an access token sent as `Authorization: Bearer <token>` |
 
-## Connecting an agent
+## Connecting Claude, or another app that takes a connector
+
+An app that has "connectors" signs in by itself (OAuth). It needs only the
+address.
+
+1. In Claude, open **Settings → Connectors**, add a custom connector, and
+   give it the address `https://<your Spanreed>/app/mcp`. Leave the OAuth
+   client id and secret empty: the app registers itself.
+2. Press **Connect**. The app sends you to Spanreed. If you are not logged
+   in there, log in (with Google, or a login link); you are brought back.
+3. Spanreed asks whether the app may connect as you. Press **Allow**.
+
+<img src="images/web-ui-oauth-consent-phone.png" alt="Spanreed asks whether Claude may connect" width="390">
+
+The page shows what the app calls itself, which any app can choose, and the
+site you are sent to if you allow it, which it cannot. Allow an app only if
+you started this from it.
+
+What you allowed is listed under **Settings → Account**, with
+**Disconnect**, which makes the app's access stop at once. An app that
+connects again replaces its earlier connection. One that stays away for 90
+days has to be allowed again.
+
+![Connected apps and tokens in Settings → Account](images/web-ui-account-agents-desktop.png)
+
+## Connecting an agent with a token
+
+For an agent that takes a header and not a sign-in: Claude Code, a script,
+an agent of your own.
 
 1. In the web UI, open **Settings → Account**. Under **AI agents (MCP)**,
    give the token a name (the agent it is for) and press **Create token**.
@@ -26,8 +54,6 @@ on and off, and delete them.
    Any other agent: an MCP server of the kind "HTTP" (or "Streamable HTTP")
    at the address, with the header `Authorization: Bearer <token>`.
 
-![The tokens in Settings → Account](images/web-ui-account-agents-desktop.png)
-
 A token that was just made, on a phone:
 
 <img src="images/web-ui-account-agents-made-phone.png" alt="A new token, shown once, with the command for Claude Code" width="390">
@@ -35,16 +61,16 @@ A token that was just made, on a phone:
 **Revoke** makes a token stop working at once. Make one token per agent, so
 that one can be revoked without the others. A user has at most 20.
 
-## What a token allows
+## What an agent is allowed
 
-A token stands for you. Whoever holds it can do everything below with your
+A token or a connection stands for you. Whoever holds it can do everything below with your
 workflows, and nothing with anyone else's. A workflow can do whatever its
 blocks can (send you messages, write to your vault, close tasks), and an
-agent can write a workflow and run it. So give a token only to an agent you
-would let do those things, and revoke it when the agent no longer needs it.
+agent can write a workflow and run it. So connect only an agent you would
+let do those things, and revoke or disconnect it when it no longer needs to.
 
-A token does not sign in to the web UI, and being signed in to the web UI
-does not let a page call the MCP server: the server takes the header only.
+Neither signs in to the web UI, and being signed in to the web UI does not
+let a page call the MCP server: the server takes the header only.
 
 ## The tools
 
@@ -83,6 +109,35 @@ versions 2025-06-18, 2025-03-26 and 2024-11-05, and has tools only (no
 resources or prompts). A tool that could not do what it was asked answers
 with `isError` and a text for the agent.
 
+### Sign-in by the app (OAuth)
+
+This is OAuth 2.1 as the MCP specification asks for it. An app finds all of
+it from the address of the server:
+
+| Step | Where |
+| --- | --- |
+| A request without a token is answered 401, with `WWW-Authenticate: Bearer resource_metadata="…"` | `/app/mcp` |
+| Which authorization server gives tokens for the server (RFC 9728) | `/.well-known/oauth-protected-resource/app/mcp` |
+| The addresses below (RFC 8414) | `/.well-known/oauth-authorization-server` |
+| The app registers itself (RFC 7591) and gets a client id | `POST /app/oauth/register` |
+| The user allows it; the app gets a code | `/app/oauth/authorize` |
+| The app trades the code, or a refresh token, for tokens | `POST /app/oauth/token` |
+
+- PKCE with `S256` is required. A code lasts five minutes and works once.
+- An access token lasts an hour. A refresh token lasts 90 days and is used
+  once: each use gives a new one, and makes the old tokens stop working.
+- A redirect address is `https`, or `http` on `localhost`, and has to be
+  one the app registered, exactly.
+- A client has no secret (`none`) unless it asks for one
+  (`client_secret_post`, `client_secret_basic`).
+- Anyone can register a client. A client can do nothing until a user allows
+  it, and one that no user allows is forgotten after 90 days.
+- Codes, tokens and client secrets are stored as SHA-256 digests.
+
+Spanreed has to be reachable at the root of its host for this: the two
+`/.well-known` addresses are not below `/app`.
+
 The code is in `src/spanreed/web/mcp.py` (the protocol),
-`src/spanreed/workflows/agent_tools.py` (the tools) and
-`src/spanreed/web/agent_tokens.py` (the tokens).
+`src/spanreed/workflows/agent_tools.py` (the tools),
+`src/spanreed/web/agent_tokens.py` (the tokens), and
+`src/spanreed/web/oauth.py` with `src/spanreed/web/oauth_routes.py` (OAuth).
