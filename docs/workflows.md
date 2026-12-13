@@ -308,6 +308,9 @@ A step cannot have an id that templates read as something else: `if`, `not`,
 | `audible.get-library` Get library | action | Audible |
 | `audible.link-note` Link a note to a book | action | Audible |
 | `claude.ask` Ask Claude | action | Claude |
+| `youtube-music.add-to-playlist` Add a song to a playlist | action | YouTube Music |
+| `youtube-music.find-song` Find a song | action | YouTube Music |
+| `youtube-music.list-playlists` List playlists | action | YouTube Music |
 | `whatsapp.new-messages` New messages in a chat | trigger | WhatsApp |
 | `whatsapp.list-chats` List chats | action | WhatsApp |
 | `timekiller.journal` Journaling prompt | ask | Timekiller |
@@ -831,6 +834,61 @@ What the server needs, once:
 The tokens are kept in Redis under `google-calendar:tokens:user_id={id}`.
 If Google no longer takes the login, a step fails and says to set the
 plugin up again.
+
+### YouTube Music
+
+YouTube Music has no API of its own. Its playlists are YouTube playlists
+and its songs are YouTube videos, so the YouTube Music plugin goes through
+the **YouTube Data API**, which is Google's and official.
+
+`youtube-music.add-to-playlist` takes a **playlist** (the name of one of
+the user's, or a link to one) and a **song** (words as one would search for
+it, "Queen Bohemian Rhapsody", or a link to it in YouTube or YouTube
+Music), and adds the song to the end of the playlist. It gives the `title`,
+`artist`, `link` and `label` ("Queen – Bohemian Rhapsody") of the song that
+it took, so that a workflow can say what was added.
+
+- **A song that is in the playlist is not added again.** `added` is no
+  then. A run that is repeated adds a song once.
+- **Words are a search, and the search can take another recording.** The
+  songs of YouTube Music are the videos of channels that YouTube names
+  "Queen - Topic"; one of those is taken before a music video or a live
+  recording, and of several the first. `youtube-music.find-song` gives up
+  to five of what was found, each with `is_song`, for a workflow that
+  wants to ask which one before it adds.
+- The step fails if the user has no playlist of that name (it says which
+  there are), or nothing is found for the words.
+- **Google counts what is asked.** A project has 10,000 units a day: a
+  search costs 100 and adding a song 50, so about 65 songs a day by words,
+  and more by link. When the allowance is used up the step fails and says
+  so; it starts again at midnight, Pacific time.
+- "Liked music" is not a playlist that the API adds to.
+
+`youtube-music.list-playlists` gives the names of the playlists that the
+user made.
+
+The recipe **Add song to playlist** is a command that takes a sentence,
+"add https://music.youtube.com/watch?v=… to playlist Road trip": Ask Claude
+reads which song and which playlist it names, and the block adds the one to
+the other and says what it added. A link is taken as the app shares it,
+with what it carries after the id. It needs the Claude and YouTube Music
+plugins.
+
+Setting the plugin up asks with a link to log in with, as Google Calendar
+does. **The login asks to manage the YouTube account** (the `youtube`
+scope): Google has no narrower one that lets a playlist be changed. It is
+a login of its own, kept in Redis under `youtube-music:tokens:user_id={id}`.
+`spanreed/apis/google_login.py` holds the login, for the next Google
+service that needs one; Google Calendar has its own copy from before.
+
+Before it can be used, in the Google Cloud Console, for the client that the
+server already uses:
+
+1. Turn on the **YouTube Data API v3** for the project.
+2. Add `https://spanreed.ink/youtube-music-oauth` to the client's
+   authorized redirect URIs.
+3. If the consent screen is in "Testing", the Google account must be a
+   test user, and the login lasts a week before Google asks for it again.
 
 ### WhatsApp
 

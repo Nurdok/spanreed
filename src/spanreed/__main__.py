@@ -25,6 +25,7 @@ from spanreed.plugins.health_connect import HealthConnectPlugin
 from spanreed.apis.audible import AudiblePlugin
 from spanreed.apis.google_books import GoogleBooksPlugin
 from spanreed.apis.google_calendar import GoogleCalendarPlugin
+from spanreed.apis.youtube_music import YouTubeMusicPlugin
 from spanreed.apis.ims import IsraelWeatherPlugin
 from spanreed.apis.claude import ClaudePlugin
 from spanreed.apis.whatsapp import WhatsAppPlugin
@@ -60,6 +61,7 @@ def load_plugins() -> List[Plugin]:
         TodoistPlugin(),
         GoogleBooksPlugin(),
         GoogleCalendarPlugin(),
+        YouTubeMusicPlugin(),
         IsraelWeatherPlugin(),
         WebUiPlugin(),
         TimekillerPlugin(),
