@@ -353,9 +353,16 @@ def test_the_plugin_publishes_the_blocks_and_logs_in_when_set_up() -> None:
     ]
 
 
-def _set_up(redis: FakeRedis) -> AsyncMock:
-    """Set the plugin up for user 4, and return the bot that was told."""
+def _set_up(redis: FakeRedis, choice: int = 1, logs_in: bool = False) -> AsyncMock:
+    """Set the plugin up for user 4, who answers the link, and return the bot."""
     bot = AsyncMock()
+
+    async def answer(*args: Any, **kwargs: Any) -> int:
+        if logs_in:
+            _logged_in(redis)
+        return choice
+
+    bot.request_user_choice = AsyncMock(side_effect=answer)
     with patch(
         "spanreed.apis.google_calendar.UserInteractionApi.for_user",
         new=AsyncMock(return_value=bot),
@@ -364,12 +371,34 @@ def _set_up(redis: FakeRedis) -> AsyncMock:
     return bot
 
 
-def test_setting_the_plugin_up_sends_a_link_to_log_in_with(redis: FakeRedis) -> None:
+def test_setting_the_plugin_up_asks_with_a_link_to_log_in_with(
+    redis: FakeRedis,
+) -> None:
     bot = _set_up(redis)
 
+    # A question stays until it is answered: a message would be gone from
+    # the conversation as soon as the setup ends.
+    (asked,) = bot.request_user_choice.await_args_list
+    assert 'href="https://accounts.google.com/o/oauth2/v2/auth?' in asked.args[0]
+    assert "works for ten minutes" in asked.args[0]
+    assert asked.args[1] == ["I logged in", "Not now"]
+    bot.send_message.assert_not_awaited()
+
+
+def test_setting_the_plugin_up_says_whether_the_login_came_through(
+    redis: FakeRedis,
+) -> None:
+    connected = _set_up(redis, choice=0, logs_in=True)
+    connected.send_message.assert_awaited_once_with("Google Calendar is connected.")
+
+
+def test_setting_the_plugin_up_says_when_the_login_did_not_come_back(
+    redis: FakeRedis,
+) -> None:
+    bot = _set_up(redis, choice=0)
+
     (said,) = [call.args[0] for call in bot.send_message.await_args_list]
-    assert 'href="https://accounts.google.com/o/oauth2/v2/auth?' in said
-    assert "works for ten minutes" in said
+    assert said.startswith("Google Calendar is not connected")
 
 
 def test_setting_the_plugin_up_again_says_that_it_is_connected(
