@@ -9,6 +9,7 @@ from spanreed.storage import redis_api
 from spanreed.apis.withings import WithingsApi
 from spanreed.apis.gmail import GmailApi
 from spanreed.apis.google_calendar import GoogleCalendarPlugin
+from spanreed.apis.youtube_music import YouTubeMusicPlugin
 from spanreed.apis.health_connect import HealthConnectApi
 from spanreed.web.routes import blueprint as app_blueprint
 from spanreed.web.mcp import blueprint as mcp_blueprint
@@ -135,6 +136,20 @@ class WebUiPlugin(Plugin[None]):
             if state is None:
                 return "No state provided."
             return await GoogleCalendarPlugin.handle_oauth_redirect(code, state)
+
+        @app.get("/youtube-music-oauth")
+        async def youtube_music_oauth_redirect() -> str:
+            error: str | None = request.args.get("error")
+            if error is not None:
+                return (
+                    f"Google did not log you in ({error}). Set up the YouTube "
+                    "Music plugin again to start over."
+                )
+            code: str | None = request.args.get("code")
+            state: str | None = request.args.get("state")
+            if code is None or state is None:
+                return "This is not a login that Google sent back."
+            return await YouTubeMusicPlugin.handle_oauth_redirect(code, state)
 
         @app.post("/health-connect")
         async def health_connect_webhook() -> tuple[str, int]:

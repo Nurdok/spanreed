@@ -11,6 +11,7 @@ from spanreed.apis.claude import ClaudePlugin
 from spanreed.apis.audible import AudiblePlugin
 from spanreed.apis.google_books import GoogleBooksPlugin
 from spanreed.apis.google_calendar import GoogleCalendarPlugin
+from spanreed.apis.youtube_music import YouTubeMusicPlugin
 from spanreed.apis.whatsapp import WhatsAppPlugin
 from spanreed.apis.ims import IsraelWeatherPlugin
 from spanreed.apis.obsidian import ObsidianPlugin
@@ -43,6 +44,7 @@ def _real_registry() -> BlockRegistry:
             HevyPlugin(),
             GoogleBooksPlugin(),
             GoogleCalendarPlugin(),
+            YouTubeMusicPlugin(),
             WhatsAppPlugin(),
             IsraelWeatherPlugin(),
             AudiblePlugin(),
