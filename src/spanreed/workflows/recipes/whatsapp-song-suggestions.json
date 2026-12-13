@@ -1,0 +1,96 @@
+{
+  "id": "whatsapp-song-suggestions",
+  "name": "WhatsApp → playlist",
+  "description": "Every 4 hours, reads the new messages of the WhatsApp groups you name, has Claude find the songs that people suggest, as links or by name, and adds them to a YouTube Music playlist. Name the groups in the trigger and the playlist in the step “Add a song to a playlist”.",
+  "requires": ["whatsapp", "claude", "youtube-music"],
+  "trigger": {
+    "block": "whatsapp.new-messages",
+    "params": {"every": 4, "unit": "hours", "chats": ["Music"]}
+  },
+  "steps": [
+    {
+      "id": "read",
+      "block": "claude.ask",
+      "inputs": {
+        "instructions": "You read the messages of a WhatsApp group and find the songs that people suggest to each other to listen to. A suggestion is a link to a song in YouTube or YouTube Music, or a song that is named, with or without its artist: “you have to hear Windowlicker by Aphex Twin”. A song that is only talked about, without anyone putting it forward to listen to, is not one, and neither is a link to something that is not a song, such as a playlist, an album, a channel or an article. For a link, give the whole link exactly as it is written, with everything after the “?”. For a name, give the artist and the title in words, as one would search for them, using the earlier messages if the artist is only clear from them. Report only what the new messages suggest, each song once. If there are none, give an empty list.",
+        "prompt": "The group is “{{ trigger.chat }}”.\n\nEarlier messages, for context:\n{{ trigger.earlier or '(none)' }}\n\nNew messages:\n{{ trigger.text }}",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "songs": {
+              "type": "array",
+              "description": "The songs that the new messages suggest. Empty if there are none",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "song": {
+                    "type": "string",
+                    "description": "The link to the song, exactly as written, or the artist and the title in words"
+                  },
+                  "by": {
+                    "type": "string",
+                    "description": "Who suggested it, as the message names them"
+                  }
+                },
+                "required": ["song", "by"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": ["songs"],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "id": "each",
+      "block": "core.for-each",
+      "inputs": {"items": "{{ read.data.songs }}"},
+      "steps": [
+        {
+          "id": "find",
+          "block": "youtube-music.find-song",
+          "inputs": {"song": "{{ each.item.song }}"}
+        },
+        {
+          "id": "is_found",
+          "block": "core.if",
+          "inputs": {"condition": "{{ find.found }}"},
+          "steps": [
+            {
+              "id": "add",
+              "block": "youtube-music.add-to-playlist",
+              "inputs": {
+                "playlist": "WhatsApp suggestions",
+                "song": "{{ find.link }}"
+              }
+            },
+            {
+              "id": "is_new",
+              "block": "core.if",
+              "inputs": {"condition": "{{ add.added }}"},
+              "steps": [
+                {
+                  "id": "told",
+                  "block": "core.send-message",
+                  "inputs": {
+                    "message": "Added to {{ add.playlist }}: {{ add.label }}, from {{ each.item.by }} in {{ trigger.chat }}\n{{ add.link }}"
+                  }
+                }
+              ]
+            }
+          ],
+          "otherwise": [
+            {
+              "id": "not_found",
+              "block": "core.send-message",
+              "inputs": {
+                "message": "{{ each.item.by }} suggested “{{ each.item.song }}” in {{ trigger.chat }}, but YouTube found no song for it."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from spanreed.apis.youtube_music import (
+    NoSuchSong,
     Song,
     YouTubeMusic,
     YouTubeMusicError,
@@ -68,8 +69,9 @@ def _found(song: Song | None, songs: list[Song]) -> FindSongOutput:
 class FindSong(Action[FindSongInput, FindSongOutput]):
     """Find a song in YouTube Music.
 
-    A search counts 100 of the 10,000 units that Google gives Spanreed a
-    day. A link costs 1.
+    Finding nothing is an answer, not a failure: ``found`` is no, also for
+    a link to a video that is not there. A search counts 100 of the 10,000
+    units that Google gives Spanreed a day. A link costs 1.
     """
 
     id = "youtube-music.find-song"
@@ -77,7 +79,10 @@ class FindSong(Action[FindSongInput, FindSongOutput]):
 
     async def run(self, ctx: StepContext, inputs: FindSongInput) -> FindSongOutput:
         """Return the song that the words or the link mean."""
-        return _found(*await _song(YouTubeMusic(ctx.user), inputs.song))
+        try:
+            return _found(*await _song(YouTubeMusic(ctx.user), inputs.song))
+        except NoSuchSong:
+            return _found(None, [])
 
 
 @dataclass

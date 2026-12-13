@@ -5,7 +5,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from spanreed.apis.claude import Answer, ClaudePlugin
+from spanreed.apis.whatsapp import ChatMessage, UserConfig, WhatsAppPlugin
 from spanreed.apis.youtube_music import (
+    NoSuchSong,
     Playlist,
     Song,
     YouTubeMusicError,
@@ -197,6 +199,22 @@ def test_find_song_that_finds_nothing_says_so_and_does_not_fail(
 
 
 @patch("spanreed.apis.youtube_music_blocks.YouTubeMusic", autospec=True)
+def test_find_song_for_a_link_to_a_video_that_is_gone_finds_nothing(
+    mock: MagicMock,
+) -> None:
+    _music(mock, song=AsyncMock(side_effect=NoSuchSong("YouTube has no video")))
+
+    output = asyncio.run(
+        FindSong().run(
+            _context(),
+            FindSongInput(song="https://music.youtube.com/watch?v=fJ9rUzIMcZQ"),
+        )
+    )
+
+    assert (output.found, output.songs) == (False, [])
+
+
+@patch("spanreed.apis.youtube_music_blocks.YouTubeMusic", autospec=True)
 def test_list_playlists_names_them(mock: MagicMock) -> None:
     _music(mock, playlists=AsyncMock(return_value=[ROAD, Playlist("PLgym", "Gym")]))
 
@@ -297,3 +315,160 @@ def test_the_recipe_adds_nothing_when_the_sentence_names_no_playlist(
         parse_html=False,
         parse_markdown=False,
     )
+
+
+# -- the recipe that listens to a group --------------------------------------------
+
+T = 1797098400  # 2026-12-12 18:00 UTC
+MUSIC = "120363000000000007@g.us"
+
+
+def _said_in_music(message_id: str, sender: str, text: str, at: int) -> ChatMessage:
+    return ChatMessage(
+        id=message_id,
+        chat_id=MUSIC,
+        chat="Music",
+        is_group=True,
+        sender=sender,
+        from_me=False,
+        timestamp=at,
+        text=text,
+    )
+
+
+def _suggestions(
+    mock_bot: AsyncMock,
+    read: list[dict[str, str]],
+    found: dict[str, Song | None],
+    added: bool = True,
+) -> tuple[MagicMock, dict[str, AsyncMock], dict[str, Any]]:
+    """Run "WhatsApp → playlist" by hand for the group Music.
+
+    Claude reads these suggestions, and YouTube finds these songs for
+    them. Return Claude's mock, YouTube Music's, and the trace of the run.
+    """
+    Plugin.reset_registry()
+    registry = BlockRegistry.from_plugins(
+        [WorkflowsPlugin(), WhatsAppPlugin(), ClaudePlugin(), YouTubeMusicPlugin()]
+    )
+    claude = MagicMock()
+    claude.ask = AsyncMock(
+        return_value=Answer(data={"songs": read}, model="claude-opus-5-5")
+    )
+
+    async def song(video_id: str) -> Song:
+        return SONG
+
+    async def find_songs(query: str) -> list[Song]:
+        return [s for s in [found.get(query)] if s is not None]
+
+    music = {
+        "playlist": AsyncMock(
+            return_value=Playlist("PLshared", "WhatsApp suggestions")
+        ),
+        "song": AsyncMock(side_effect=song),
+        "find_songs": AsyncMock(side_effect=find_songs),
+        "add": AsyncMock(return_value=added),
+    }
+    messages = [
+        _said_in_music("m1", "Dana Levi", f"listen to this {LINK}", T),
+        _said_in_music("m2", "Noam", "and Zzzz by Nobody", T + 60),
+    ]
+
+    async def scenario() -> dict[str, Any]:
+        engine = WorkflowEngine(registry)
+        user = mock_user_find_by_id(4)
+        recipe = all_recipes()["whatsapp-song-suggestions"]
+        workflow = await engine.install(user, recipe)
+        await engine.run_by_hand(workflow.id, user)
+        runs = await engine.store.recent_runs(workflow.id, 10)
+        await engine.stop()
+        (run,) = [run for run in runs if run["manual"]]
+        return run
+
+    with fake_storage(), patch.multiple(
+        "spanreed.apis.whatsapp_blocks.WhatsApp",
+        sync=AsyncMock(return_value=2),
+        messages=AsyncMock(return_value=messages),
+        forget_ignored=AsyncMock(),
+        known_chats=AsyncMock(return_value=[]),
+    ), patch("spanreed.apis.whatsapp_blocks.start_asking", new=MagicMock()), patch(
+        "spanreed.apis.whatsapp_blocks.WhatsAppPlugin.get_config",
+        new=AsyncMock(return_value=UserConfig(chats=["Music"])),
+    ), patch(
+        "spanreed.apis.whatsapp_blocks.time.time", return_value=float(T + 600)
+    ), patch.multiple(
+        "spanreed.apis.youtube_music_blocks.YouTubeMusic", **music
+    ), patch(
+        "spanreed.apis.claude_blocks.ClaudeApi.for_user", AsyncMock(return_value=claude)
+    ), patch.object(
+        Plugin, "is_registered", async_return_true
+    ), patch(
+        "spanreed.workflows.blocks.UserInteractionApi", new=mock_bot
+    ), patch(
+        # The trigger waits for its interval instead of polling too.
+        "spanreed.workflows.store.StoredTriggerState.get",
+        new=AsyncMock(return_value=None),
+    ):
+        return claude, music, asyncio.run(scenario())
+
+
+@patch_user_interaction("spanreed.workflows.engine")
+def test_the_group_recipe_adds_what_is_suggested_and_says_what_it_did_not_find(
+    mock_bot: AsyncMock,
+) -> None:
+    claude, music, run = _suggestions(
+        mock_bot,
+        [
+            {"song": LINK, "by": "Dana Levi"},
+            {"song": "Nobody Zzzz", "by": "Noam"},
+        ],
+        found={},
+    )
+
+    assert run["status"] == "finished"
+    # Claude gets the new messages of the group.
+    prompt = claude.ask.await_args_list[0].args[0]
+    assert "The group is “Music”." in prompt
+    assert f"Dana Levi: listen to this {LINK}" in prompt
+    # The song of the link is added, by its own link, to the playlist.
+    music["playlist"].assert_awaited_once_with("WhatsApp suggestions")
+    music["add"].assert_awaited_once()
+    assert music["add"].await_args_list[0].args[1] == SONG
+    said = [call.args[0] for call in mock_bot.send_message.await_args_list]
+    assert said == [
+        "Added to WhatsApp suggestions: Queen – Bohemian Rhapsody, from Dana Levi "
+        "in Music\nhttps://music.youtube.com/watch?v=fJ9rUzIMcZQ",
+        # A song that is not found does not stop the others.
+        "Noam suggested “Nobody Zzzz” in Music, but YouTube found no song for it.",
+    ]
+
+
+@patch_user_interaction("spanreed.workflows.engine")
+def test_the_group_recipe_adds_a_song_that_is_named(mock_bot: AsyncMock) -> None:
+    _, music, run = _suggestions(
+        mock_bot,
+        [{"song": "Queen Bohemian Rhapsody", "by": "Noam"}],
+        found={"Queen Bohemian Rhapsody": SONG},
+    )
+
+    assert run["status"] == "finished"
+    music["find_songs"].assert_awaited_once_with("Queen Bohemian Rhapsody")
+    music["add"].assert_awaited_once()
+    (said,) = [call.args[0] for call in mock_bot.send_message.await_args_list]
+    assert said.startswith("Added to WhatsApp suggestions: Queen – Bohemian Rhapsody")
+
+
+@patch_user_interaction("spanreed.workflows.engine")
+def test_the_group_recipe_is_quiet_about_a_song_that_was_in_the_playlist(
+    mock_bot: AsyncMock,
+) -> None:
+    _, music, run = _suggestions(
+        mock_bot, [{"song": LINK, "by": "Dana Levi"}], found={}, added=False
+    )
+
+    assert run["status"] == "finished"
+    music["add"].assert_awaited_once()
+    # A run by hand that said nothing ends by saying that it finished.
+    said = [call.args[0] for call in mock_bot.send_message.await_args_list]
+    assert said == ["WhatsApp → playlist: finished."]
