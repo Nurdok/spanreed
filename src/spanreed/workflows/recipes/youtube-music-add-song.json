@@ -1,0 +1,77 @@
+{
+  "id": "youtube-music-add-song",
+  "name": "Add song to playlist",
+  "description": "Asks which song to add to which playlist, in a sentence such as “add https://music.youtube.com/watch?v=… to playlist Road trip”, and adds it in YouTube Music.",
+  "requires": ["claude", "youtube-music"],
+  "command_name": "Add song to playlist",
+  "trigger": {
+    "block": "core.command",
+    "params": {}
+  },
+  "steps": [
+    {
+      "id": "ask",
+      "block": "core.ask-text",
+      "inputs": {
+        "question": "Which song, and to which playlist? For example: add https://music.youtube.com/watch?v=… to playlist Road trip"
+      }
+    },
+    {
+      "id": "read",
+      "block": "claude.ask",
+      "inputs": {
+        "instructions": "You read a request to add a song to a playlist, and say which song and which playlist it names. If the song is given as a link, give the whole link exactly as it is written, with everything after the “?”. If it is given in words, give the words: the artist and the title. Give the name of the playlist without the word “playlist” and without quotation marks. Leave empty what the request does not say.",
+        "prompt": "{{ ask.answer }}",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "song": {
+              "type": "string",
+              "description": "The link to the song, exactly as written, or the words that name it"
+            },
+            "playlist": {
+              "type": "string",
+              "description": "The name of the playlist, or a link to it"
+            }
+          },
+          "required": ["song", "playlist"],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "id": "unclear",
+      "block": "core.if",
+      "inputs": {"condition": "{{ not read.data.song or not read.data.playlist }}"},
+      "steps": [
+        {
+          "id": "say_unclear",
+          "block": "core.send-message",
+          "inputs": {
+            "message": "That does not say {{ 'which song' if not read.data.song else 'which playlist' }}. Nothing was added."
+          }
+        },
+        {
+          "id": "end_unclear",
+          "block": "core.stop",
+          "inputs": {"reason": "The request named no song or no playlist."}
+        }
+      ]
+    },
+    {
+      "id": "add",
+      "block": "youtube-music.add-to-playlist",
+      "inputs": {
+        "playlist": "{{ read.data.playlist }}",
+        "song": "{{ read.data.song }}"
+      }
+    },
+    {
+      "id": "told",
+      "block": "core.send-message",
+      "inputs": {
+        "message": "{{ 'Added to' if add.added else 'It was already in' }} {{ add.playlist }}: {{ add.label }}\n{{ add.link }}"
+      }
+    }
+  ]
+}

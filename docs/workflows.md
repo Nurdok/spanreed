@@ -867,6 +867,13 @@ it took, so that a workflow can say what was added.
 `youtube-music.list-playlists` gives the names of the playlists that the
 user made.
 
+The recipe **Add song to playlist** is a command that takes a sentence,
+"add https://music.youtube.com/watch?v=… to playlist Road trip": Ask Claude
+reads which song and which playlist it names, and the block adds the one to
+the other and says what it added. A link is taken as the app shares it,
+with what it carries after the id. It needs the Claude and YouTube Music
+plugins.
+
 Setting the plugin up asks with a link to log in with, as Google Calendar
 does. **The login asks to manage the YouTube account** (the `youtube`
 scope): Google has no narrower one that lets a playlist be changed. It is

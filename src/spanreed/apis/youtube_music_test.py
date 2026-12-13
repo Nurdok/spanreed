@@ -63,6 +63,12 @@ def _music() -> YouTubeMusic:
     [
         ("https://music.youtube.com/watch?v=fJ9rUzIMcZQ&list=PLroad", "fJ9rUzIMcZQ"),
         ("https://www.youtube.com/watch?v=fJ9rUzIMcZQ", "fJ9rUzIMcZQ"),
+        # As the app shares it, with what it adds for itself.
+        (
+            "https://music.youtube.com/watch?v=fJ9rUzIMcZQ&si=_aBcDeFgHiJkLmNo&drli=1",
+            "fJ9rUzIMcZQ",
+        ),
+        (" https://music.youtube.com/watch?si=_aBcDeFg&v=fJ9rUzIMcZQ\n", "fJ9rUzIMcZQ"),
         ("https://youtu.be/fJ9rUzIMcZQ?t=10", "fJ9rUzIMcZQ"),
         # Eleven letters can be the name of a song: only a link is a video.
         ("Radioactive", None),
