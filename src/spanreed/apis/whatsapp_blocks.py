@@ -231,7 +231,7 @@ class NewMessages(PollTrigger[ChatFilter, ChatMessages]):
             messages,
             cursor,
             ctx.user.tzinfo,
-            datetime.datetime.now(datetime.timezone.utc),
+            datetime.datetime.fromtimestamp(time.time(), datetime.timezone.utc),
         )
         return Poll(events=events, cursor=next_cursor)
 

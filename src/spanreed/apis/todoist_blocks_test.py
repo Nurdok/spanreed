@@ -1,4 +1,5 @@
 import asyncio
+import datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -7,6 +8,9 @@ import pytest
 
 from spanreed.apis.todoist import Task
 from spanreed.apis.todoist_blocks import (
+    CreateTask,
+    CreateTaskInput,
+    CreateTaskOutput,
     FindTasks,
     FindTasksInput,
     FindTasksOutput,
@@ -81,6 +85,7 @@ def test_the_todoist_blocks() -> None:
         "todoist.set-due-date",
         "todoist.read-tally",
         "todoist.write-tally",
+        "todoist.create-task",
     ]
 
 
@@ -215,4 +220,112 @@ def test_write_tally_keeps_what_else_the_comment_holds(mock_todoist: MagicMock) 
         "content": "Keep this.\n---\ndates:\n- '2026-11-17'\n- '2026-11-24'\nrate: 150\n---\nAnd this."
     }
     todoist.set_due_date_to_today.assert_awaited_once_with(task)
+    todoist.add_task.assert_not_awaited()
+
+
+def _made(task_id: str = "8Jx4mVr2PgkQ", content: str = "Take Loop earplugs") -> Any:
+    return SimpleNamespace(
+        id=task_id, content=content, url=f"https://app.todoist.com/app/task/{task_id}"
+    )
+
+
+@patch("spanreed.apis.todoist_blocks.Todoist", autospec=True)
+def test_create_task_makes_a_task_due_at_a_time_of_the_profile(
+    mock_todoist: MagicMock,
+) -> None:
+    todoist = mock_todoist.for_user.return_value
+    todoist.add_task = AsyncMock(return_value=_made())
+    ctx = _context()
+
+    output = asyncio.run(
+        CreateTask().run(
+            ctx,
+            CreateTaskInput(
+                content=" Take Loop earplugs ",
+                due="2026-12-13 07:30",
+                description="Festigal",
+                labels=["@errands", "music"],
+                project="2203306141",
+            ),
+        )
+    )
+
+    # A moment in the timezone of the profile, and not text for Todoist to
+    # read in the timezone of its own account.
+    todoist.add_task.assert_awaited_once_with(
+        content="Take Loop earplugs",
+        description="Festigal",
+        labels=["errands", "music"],
+        project_id="2203306141",
+        due_datetime=datetime.datetime(2026, 12, 13, 7, 30, tzinfo=ctx.user.tzinfo),
+    )
+    assert output == CreateTaskOutput(
+        id="8Jx4mVr2PgkQ",
+        link="https://app.todoist.com/app/task/8Jx4mVr2PgkQ",
+        content="Take Loop earplugs",
+        due="2026-12-13 07:30",
+    )
+
+
+@patch("spanreed.apis.todoist_blocks.Todoist", autospec=True)
+def test_create_task_with_a_day_is_due_that_day(mock_todoist: MagicMock) -> None:
+    todoist = mock_todoist.for_user.return_value
+    todoist.add_task = AsyncMock(return_value=_made())
+
+    output = asyncio.run(
+        CreateTask().run(
+            _context(), CreateTaskInput(content="Take Loop earplugs", due="2026-12-13")
+        )
+    )
+
+    todoist.add_task.assert_awaited_once_with(
+        content="Take Loop earplugs",
+        description=None,
+        labels=None,
+        project_id=None,
+        due_date=datetime.date(2026, 12, 13),
+    )
+    assert output.due == "2026-12-13"
+
+
+@patch("spanreed.apis.todoist_blocks.Todoist", autospec=True)
+def test_create_task_without_a_due_date_goes_to_the_inbox_with_none(
+    mock_todoist: MagicMock,
+) -> None:
+    todoist = mock_todoist.for_user.return_value
+    # A task as an older library gives it: without its address.
+    todoist.add_task = AsyncMock(
+        return_value=SimpleNamespace(id="8Jx4mVr2PgkQ", content="Buy milk")
+    )
+
+    output = asyncio.run(
+        CreateTask().run(_context(), CreateTaskInput(content="Buy milk"))
+    )
+
+    todoist.add_task.assert_awaited_once_with(
+        content="Buy milk", description=None, labels=None, project_id=None
+    )
+    assert (output.due, output.link) == (
+        "",
+        "https://app.todoist.com/app/task/8Jx4mVr2PgkQ",
+    )
+
+
+@patch("spanreed.apis.todoist_blocks.Todoist", autospec=True)
+@pytest.mark.parametrize(
+    "inputs, error",
+    [
+        (CreateTaskInput(content="  "), "A task needs a name"),
+        (CreateTaskInput(content="Buy milk", due="tomorrow 9am"), "is not a day"),
+    ],
+)
+def test_create_task_refuses_what_it_cannot_make_before_it_asks_todoist(
+    mock_todoist: MagicMock, inputs: CreateTaskInput, error: str
+) -> None:
+    todoist = mock_todoist.for_user.return_value
+    todoist.add_task = AsyncMock()
+
+    with pytest.raises(ValueError, match=error):
+        asyncio.run(CreateTask().run(_context(), inputs))
+
     todoist.add_task.assert_not_awaited()

@@ -276,6 +276,7 @@ A step cannot have an id that templates read as something else: `if`, `not`,
 | `todoist.set-due-date` Set due date | action | Todoist |
 | `todoist.read-tally` Get the dates on a task | action | Todoist |
 | `todoist.write-tally` Write the dates to a task | action | Todoist |
+| `todoist.create-task` Create a task | action | Todoist |
 | `obsidian.create-daily-note` Create daily note | action | Obsidian |
 | `obsidian.find-daily-note` Find daily note | action | Obsidian |
 | `obsidian.query-dataview` Query Dataview | action | Obsidian |
@@ -697,6 +698,25 @@ and this one added. It is called "Name scans", not "Scan Processing", so
 "Kill time" does not run it until its **Run** list names it. It does the
 work of Timekiller's "Process a scan", which stays as it is; the two keep
 their own lists of skipped scans.
+
+### Todoist
+
+`todoist.create-task` adds a task: its name, and optionally when it is
+due, notes, labels (without the "@") and the id of a project. Without a
+project the task goes to the inbox. It gives the `id` of the task, its
+`link`, its `content` and its `due`.
+
+- **Due is a day (`2026-12-13`) or a time on a day (`2026-12-13 07:30`)**
+  in the timezone of the user's profile, written as for
+  `google-calendar.create-event`. Anything else fails the step and says
+  what was written: words such as "tomorrow 9am" are not read.
+- **A time is what makes Todoist remind**, at that time, on a plan that
+  has automatic reminders. A day alone gives no reminder.
+- The time is sent to Todoist as a moment, not as text: Todoist reads text
+  in the timezone of its own account, which need not be the profile's.
+- **A task is made each time the step runs.** A workflow that runs twice
+  on a day, or a run that is retried from its first step, makes the task
+  again.
 
 ### Claude
 

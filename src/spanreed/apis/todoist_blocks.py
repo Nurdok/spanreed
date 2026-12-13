@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -10,6 +11,7 @@ import yaml
 from spanreed.apis.todoist import Todoist
 from spanreed.config_form import HELP_KEY, described
 from spanreed.workflows.blocks import Action, Block, StepContext
+from spanreed.workflows.when import when
 
 
 @dataclass
@@ -240,6 +242,89 @@ def _comment_text(before: str, held: dict[str, Any], after: str) -> str:
     return "---\n".join([before, yaml.safe_dump(held), after.removeprefix("\n")])
 
 
+@dataclass
+class CreateTaskInput:
+    """The task to make."""
+
+    content: str = field(metadata={HELP_KEY: "The name of the task"})
+    due: str = field(
+        default="",
+        metadata={
+            HELP_KEY: "A time on a day (2026-12-13 07:30), in the timezone of "
+            "your profile, or a day (2026-12-13). With a time, Todoist "
+            "reminds you then, on a plan that has automatic reminders. "
+            "Empty: no due date"
+        },
+    )
+    description: str = field(default="", metadata={HELP_KEY: "The notes of the task"})
+    labels: list[str] = field(
+        default_factory=list, metadata={HELP_KEY: "Labels, without the “@”"}
+    )
+    project: str | None = field(
+        default=None,
+        metadata={HELP_KEY: "The id of the project of the task. Empty: the inbox"},
+    )
+
+
+@dataclass
+class CreateTaskOutput:
+    """The task that was made."""
+
+    id: str = described("The id that Todoist gives the task")
+    link: str = described("The address of the task in Todoist")
+    content: str = described("The name of the task")
+    due: str = described(
+        "When it is due, in the timezone of your profile: “2026-12-13 07:30”, "
+        "“2026-12-13”, or empty",
+    )
+
+
+class CreateTask(Action[CreateTaskInput, CreateTaskOutput]):
+    """Add a task to Todoist.
+
+    A task is made each time this runs: a workflow that runs twice makes
+    two of them.
+    """
+
+    id = "todoist.create-task"
+    title = "Create a task"
+
+    async def run(self, ctx: StepContext, inputs: CreateTaskInput) -> CreateTaskOutput:
+        """Make the task, and return it."""
+        content = inputs.content.strip()
+        if not content:
+            raise ValueError("A task needs a name.")
+        # The due date is given as a day or as a moment, and not as text for
+        # Todoist to read: it reads text in the timezone of the Todoist
+        # account, which need not be the one of the profile.
+        due: dict[str, Any] = {}
+        due_text = ""
+        if inputs.due.strip():
+            at = when(inputs.due, ctx.user.tzinfo)
+            if isinstance(at, datetime.datetime):
+                at = at.astimezone(ctx.user.tzinfo)
+                due, due_text = {"due_datetime": at}, f"{at:%Y-%m-%d %H:%M}"
+            else:
+                due, due_text = {"due_date": at}, at.isoformat()
+        todoist = await Todoist.for_user(ctx.user)
+        task = await todoist.add_task(
+            content=content,
+            description=inputs.description.strip() or None,
+            labels=[label.strip().removeprefix("@") for label in inputs.labels] or None,
+            project_id=inputs.project or None,
+            **due,
+        )
+        return CreateTaskOutput(
+            id=str(task.id),
+            link=str(
+                getattr(task, "url", "")
+                or f"https://app.todoist.com/app/task/{task.id}"
+            ),
+            content=str(task.content),
+            due=due_text,
+        )
+
+
 def todoist_blocks() -> list[Block]:
     """Return the blocks that the Todoist plugin publishes."""
-    return [FindTasks(), SetDueDate(), ReadTally(), WriteTally()]
+    return [FindTasks(), SetDueDate(), ReadTally(), WriteTally(), CreateTask()]
