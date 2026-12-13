@@ -782,7 +782,9 @@ without regard to case.
 ### Google Calendar
 
 The Google Calendar plugin holds the user's Google login, and publishes two
-blocks. Setting the plugin up sends a link to log in with. The login asks
+blocks. Setting the plugin up asks with a link to log in with, and says
+whether the login came through once the user answers. It is a question so
+that the link stays in the conversation until then. The login asks
 Google for one thing: to read and to write the events of the user's
 calendars (`calendar.events`).
 

@@ -120,6 +120,14 @@ class WebUiPlugin(Plugin[None]):
 
         @app.get("/google-calendar-oauth")
         async def google_calendar_oauth_redirect() -> str:
+            # Google comes back with an error, and without a code, when
+            # the user says no or may not use the app.
+            error: str | None = request.args.get("error")
+            if error is not None:
+                return (
+                    f"Google did not log you in ({error}). Set up the Google "
+                    "Calendar plugin again to start over."
+                )
             code: str | None = request.args.get("code")
             if code is None:
                 return "No code provided."

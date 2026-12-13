@@ -387,7 +387,7 @@ class GoogleCalendarPlugin(Plugin[UserConfig]):
 
     @classmethod
     async def ask_for_user_config(cls, user: User) -> None:
-        """Send the user a link to log in to Google with, unless they are."""
+        """Give the user a link to log in to Google with, unless they are."""
         bot = await UserInteractionApi.for_user(user)
         if await cls.get_saved_config_data(user) is None:
             await cls.set_config(user, UserConfig())
@@ -400,10 +400,25 @@ class GoogleCalendarPlugin(Plugin[UserConfig]):
         except CalendarError as e:
             await bot.send_message(f"Google Calendar can't be connected: {e}")
             return
-        await bot.send_message(
-            f'Click <a href="{url}">here</a> to let Spanreed read and add '
-            "events in your Google Calendar. The link works for ten minutes."
+        # A question, and not a message: it stays until it is answered. A
+        # message is gone from a conversation when the setup ends, which is
+        # right after it is sent.
+        choice = await bot.request_user_choice(
+            f'Open <a href="{url}">this link</a> and let Spanreed read and add '
+            "events in your Google Calendar. The link works for ten minutes. "
+            "Answer here once Google says that it is connected.",
+            ["I logged in", "Not now"],
         )
+        if choice != 0:
+            return
+        if await calendar.is_logged_in():
+            await bot.send_message("Google Calendar is connected.")
+        else:
+            await bot.send_message(
+                "Google Calendar is not connected: the login at Google did "
+                "not come back to Spanreed. Set the plugin up again for a new "
+                "link."
+            )
 
     @staticmethod
     async def handle_oauth_redirect(code: str, state: str) -> str:
