@@ -61,6 +61,10 @@ class YouTubeMusicError(Exception):
     """YouTube refused, or has not what was asked for. The message is for the user."""
 
 
+class NoSuchSong(YouTubeMusicError):
+    """A link leads to a video that YouTube does not have."""
+
+
 @dataclass
 class Song:
     """A song: a video of YouTube's."""
@@ -204,13 +208,13 @@ class YouTubeMusic:
         return sorted(songs, key=lambda song: not song.is_song)
 
     async def song(self, video_id: str) -> Song:
-        """Return the song with an id. Raise ``YouTubeMusicError`` if there is none."""
+        """Return the song with an id. Raise ``NoSuchSong`` if there is none."""
         answer = await self._ask(
             "GET", "/videos", params={"part": "snippet", "id": video_id}
         )
         items = answer.get("items", [])
         if not items:
-            raise YouTubeMusicError(f"YouTube has no video with the id {video_id}.")
+            raise NoSuchSong(f"YouTube has no video with the id {video_id}.")
         return song_from(video_id, items[0].get("snippet") or {})
 
     async def add(self, playlist: Playlist, song: Song) -> bool:

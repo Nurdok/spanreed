@@ -874,6 +874,18 @@ the other and says what it added. A link is taken as the app shares it,
 with what it carries after the id. It needs the Claude and YouTube Music
 plugins.
 
+The recipe **WhatsApp → playlist** listens to WhatsApp groups for songs
+that people suggest. For each group with new messages, Ask Claude finds the
+suggestions, as links or by name; `find-song` looks each one up, and
+`add-to-playlist` adds what was found, with a message that says which song,
+from whom and in which group. A song that is not found is said too, and
+does not stop the others; one that is in the playlist already is passed
+over quietly. After adding the recipe, name the groups in **Chats** on the
+trigger and the playlist in the step "Add a song to a playlist": it comes
+with the group "Music" and the playlist "WhatsApp suggestions". The groups
+must be among the chats that the WhatsApp plugin reads. It needs the
+WhatsApp, Claude and YouTube Music plugins.
+
 Setting the plugin up asks with a link to log in with, as Google Calendar
 does. **The login asks to manage the YouTube account** (the `youtube`
 scope): Google has no narrower one that lets a playlist be changed. It is
