@@ -65,6 +65,13 @@ say what is wrong: fix that and call again.
 the person wants it running.
 - run_workflow starts a workflow that can be started by hand. What it asks \
 goes to the person, not to you.
+- A workflow with the trigger core.command or core.called can declare inputs \
+in the trigger's params: {"inputs": [{"name": "supplement", "type": "text", \
+"required": true, "allowed": ["creatine", "vitamin_d"]}]}. The types are \
+text, number and bool; an optional input can have a "default". Steps read a \
+value as "{{ trigger.inputs.supplement }}". run_workflow takes "inputs", a \
+value for each declared name, and refuses anything else: the workflow decides \
+what a run can be given.
 """
 
 
@@ -129,6 +136,7 @@ async def _shown(engine: WorkflowEngine, workflow: Workflow) -> dict[str, Any]:
         "enabled": workflow.enabled,
         "problems": engine.problems(workflow),
         "can_run_by_hand": engine.can_run_by_hand(workflow),
+        "inputs": [entry.shown() for entry in engine.declared_inputs(workflow)],
         "last_run": _run_summary(runs[0]) if runs else None,
         "workflow": sharing.exported(workflow, engine.registry),
     }
@@ -151,6 +159,7 @@ async def _list_workflows(
                 "enabled": workflow.enabled,
                 "trigger": workflow.trigger.block,
                 "can_run_by_hand": engine.can_run_by_hand(workflow),
+                "inputs": [entry.shown() for entry in engine.declared_inputs(workflow)],
                 "problem": problems[0] if problems else None,
                 "last_run": _run_summary(runs[0]) if runs else None,
             }
@@ -452,13 +461,23 @@ async def _run_workflow(
     wait = args.get("wait_seconds", RUN_WAIT_S)
     if isinstance(wait, bool) or not isinstance(wait, (int, float)) or wait < 0:
         raise ToolError("“wait_seconds” is a number of seconds, 0 or more.")
+    try:
+        # Checked before anything runs. The person is not asked for what is
+        # missing: the one who starts the run gives its values.
+        inputs = engine.checked_inputs(workflow, args.get("inputs"))
+    except ValueError as e:
+        raise ToolError(f"The run was not started. {e}") from None
     before = {run["id"] for run in await engine.store.recent_runs(workflow.id, 50)}
     task = asyncio.create_task(
-        engine.run_by_hand(workflow.id, user), name=f"agent-run-{workflow.id}"
+        engine.run_by_hand(workflow.id, user, inputs),
+        name=f"agent-run-{workflow.id}",
     )
     _running.add(task)
     task.add_done_callback(_running.discard)
-    _logger.info(f"An agent of user {user.id} started workflow {workflow.id}")
+    _logger.info(
+        f"An agent of user {user.id} started workflow {workflow.id} with the "
+        f"inputs {sorted(inputs)}"
+    )
     await asyncio.wait({task}, timeout=min(float(wait), MOST_RUN_WAIT_S))
     new = [
         run
@@ -482,7 +501,8 @@ TOOLS: tuple[Tool, ...] = (
     Tool(
         "list_workflows",
         "List the person's workflows: id, name, whether each is on, its "
-        "trigger, and how its last run went.",
+        "trigger, the inputs that run_workflow can give it, and how its "
+        "last run went.",
         _schema(),
         _list_workflows,
         reads_only=True,
@@ -490,7 +510,8 @@ TOOLS: tuple[Tool, ...] = (
     Tool(
         "get_workflow",
         "Get one workflow as JSON (its trigger and steps, as update_workflow "
-        "takes them), with whether it is on and what keeps it from running.",
+        "takes them), with whether it is on, what keeps it from running, and "
+        "the inputs that run_workflow can give it.",
         _schema(["id"], id=_ID),
         _get_workflow,
         reads_only=True,
@@ -596,10 +617,19 @@ TOOLS: tuple[Tool, ...] = (
         "run_workflow",
         "Start a workflow that can be started by hand, as its command does, "
         "and wait a little for it to end. What it says and asks goes to the "
-        "person on their own surfaces, not here.",
+        "person on their own surfaces, not here. A workflow takes only the "
+        "inputs that it declares, which get_workflow and list_workflows "
+        "show as “inputs”: anything else, a required one that is missing, "
+        "or a value that is not allowed is refused, and nothing runs.",
         _schema(
             ["id"],
             id=_ID,
+            inputs={
+                "type": "object",
+                "description": "A value for each input that the workflow "
+                'declares, by name: {"supplement": "creatine"}. Leave '
+                "out for a workflow that declares none",
+            },
             wait_seconds={
                 "type": "number",
                 "description": f"How long to wait for the run to end, up to "

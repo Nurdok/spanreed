@@ -312,6 +312,98 @@ def test_the_tools_are_listed_with_what_they_take() -> None:
     asyncio.run(run())
 
 
+def test_an_agent_gives_a_workflow_only_the_inputs_that_it_declares() -> None:
+    takes = {
+        "name": "Mark supplement taken",
+        "trigger": {
+            "block": "core.command",
+            "params": {
+                "inputs": [
+                    {
+                        "name": "supplement",
+                        "required": True,
+                        "allowed": ["creatine", "vitamin_d"],
+                    },
+                    {"name": "note"},
+                ]
+            },
+        },
+        "steps": [
+            {
+                "id": "picked",
+                "block": "core.pick-random",
+                "inputs": {"items": ["{{ trigger.inputs.supplement }}"]},
+            }
+        ],
+    }
+
+    async def run() -> None:
+        async with _mcp_app() as (client, engine, headers):
+            made = await _ok(client, headers, "create_workflow", workflow=takes)
+            plain = await _ok(client, headers, "create_workflow", workflow=A_WORKFLOW)
+
+            # An agent learns what to pass without guessing.
+            declared = [
+                {
+                    "name": "supplement",
+                    "type": "text",
+                    "required": True,
+                    "allowed": ["creatine", "vitamin_d"],
+                },
+                {"name": "note", "type": "text", "required": False},
+            ]
+            assert made["inputs"] == declared
+            listed = (await _ok(client, headers, "list_workflows"))["workflows"]
+            assert {w["id"]: w["inputs"] for w in listed} == {
+                made["id"]: declared,
+                plain["id"]: [],
+            }
+
+            ran = await _ok(
+                client,
+                headers,
+                "run_workflow",
+                id=made["id"],
+                inputs={"supplement": "vitamin_d"},
+            )
+            (trace,) = ran["runs"]
+            assert trace["status"] == "finished"
+            assert trace["trigger"]["outputs"]["inputs"] == {
+                "supplement": "vitamin_d",
+                "note": "",
+            }
+            assert trace["steps"][0]["inputs"] == {"items": ["vitamin_d"]}
+
+            # Anything else is refused, and nothing runs.
+            for inputs, said in (
+                (None, "The input “supplement” is required."),
+                ({"supplement": "iron"}, "cannot be 'iron'"),
+                ({"supplement": 3}, "is a text, not 3"),
+                ({"supplement": "creatine", "key": "x"}, "There is no input “key”"),
+                ("creatine", "The inputs are an object"),
+            ):
+                more = {} if inputs is None else {"inputs": inputs}
+                text = await _refused(
+                    client, headers, "run_workflow", id=made["id"], **more
+                )
+                assert text.startswith("The run was not started.") and said in text
+            # A workflow that declares none takes none, and runs as before.
+            text = await _refused(
+                client, headers, "run_workflow", id=plain["id"], inputs={"key": "x"}
+            )
+            assert "This workflow takes no inputs." in text
+            await _ok(client, headers, "run_workflow", id=plain["id"], inputs={})
+            runs = (await _ok(client, headers, "list_runs", id=made["id"]))["runs"]
+            assert len(runs) == 1
+
+            # A declaration that does not hold together is not a workflow.
+            takes["trigger"]["params"]["inputs"][0]["default"] = "creatine"  # type: ignore[index]
+            text = await _refused(client, headers, "create_workflow", workflow=takes)
+            assert "one or the other" in text
+
+    asyncio.run(run())
+
+
 def test_tools_say_so_while_workflows_are_not_running() -> None:
     async def run() -> None:
         async with _mcp_app(running=False) as (client, _, headers):

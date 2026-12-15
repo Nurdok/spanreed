@@ -2,8 +2,11 @@ import asyncio
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import pytest
+
 from spanreed.interaction import SurfaceBusyError, commands
 from spanreed.test_utils import mock_user_find_by_id, patch_user_interaction
+from spanreed.workflows.asking import Command
 from spanreed.workflows.blocks import BlockRegistry, NoQuestion
 from spanreed.workflows.builtin import ContinueIf, ForEach, If, RepeatSteps
 from spanreed.workflows.engine import WorkflowEngine, outcome
@@ -1039,6 +1042,165 @@ def test_the_command_runs_the_workflow_and_says_how_it_went(
     mock_bot.send_message.assert_awaited_once_with(
         "Test workflow: finished.", parse_html=False
     )
+
+
+_SUPPLEMENT = {
+    "inputs": [
+        {
+            "name": "supplement",
+            "required": True,
+            "allowed": ["creatine", "vitamin_d"],
+            "help": "Which supplement?",
+        },
+        {"name": "dose", "type": "number", "required": True},
+        {"name": "with_food", "type": "bool", "required": True},
+        {"name": "note", "default": "none"},
+    ]
+}
+_TAKEN = (
+    "{{ trigger.inputs.supplement }}, {{ trigger.inputs.dose }}, "
+    "{{ trigger.inputs.with_food }}, {{ trigger.inputs.note }}"
+)
+
+
+def _takes_inputs(record: Record) -> tuple[WorkflowEngine, Workflow]:
+    workflow = workflow_of(_record("one", _TAKEN), trigger="core.command")
+    workflow.trigger.params = _SUPPLEMENT
+    return _engine(record, Command()), workflow
+
+
+@patch_user_interaction("spanreed.workflows.engine")
+def test_a_run_that_is_given_its_inputs_asks_nothing_and_keeps_them(
+    mock_bot: AsyncMock,
+) -> None:
+    record = Record()
+    engine, workflow = _takes_inputs(record)
+
+    async def scenario() -> list[dict[str, Any]]:
+        await engine.save(workflow)
+        assert [entry.name for entry in engine.declared_inputs(workflow)] == [
+            "supplement",
+            "dose",
+            "with_food",
+            "note",
+        ]
+        await engine.run_by_hand(
+            workflow.id,
+            mock_user_find_by_id(4),
+            {"supplement": "vitamin_d", "dose": 2, "with_food": True},
+        )
+        return await _runs(engine, workflow)
+
+    with fake_storage():
+        (run,) = asyncio.run(scenario())
+
+    assert record.texts == ["vitamin_d, 2, True, none"]
+    mock_bot.request_user_choice.assert_not_awaited()
+    mock_bot.request_user_input.assert_not_awaited()
+    # The history of the run says what it was started with.
+    assert run["trigger"]["outputs"]["inputs"] == {
+        "supplement": "vitamin_d",
+        "dose": 2,
+        "with_food": True,
+        "note": "none",
+    }
+
+
+@patch_user_interaction("spanreed.workflows.engine")
+def test_inputs_that_the_workflow_does_not_declare_start_nothing(
+    mock_bot: AsyncMock,
+) -> None:
+    record = Record()
+    engine, workflow = _takes_inputs(record)
+
+    async def scenario() -> list[dict[str, Any]]:
+        await engine.save(workflow)
+        await engine.run_by_hand(
+            workflow.id,
+            mock_user_find_by_id(4),
+            {"supplement": "iron", "dose": 1, "with_food": True, "key": "x"},
+        )
+        return await _runs(engine, workflow)
+
+    with fake_storage():
+        runs = asyncio.run(scenario())
+
+    assert runs == [] and record.texts == []
+    said = mock_bot.send_message.call_args.args[0]
+    assert said.startswith("“Test workflow” was not started. There is no input “key”.")
+    assert "cannot be 'iron'" in said
+
+
+@patch_user_interaction("spanreed.workflows.engine")
+def test_the_user_is_asked_for_the_required_inputs_of_a_command(
+    mock_bot: AsyncMock,
+) -> None:
+    record = Record()
+    engine, workflow = _takes_inputs(record)
+    # The second supplement, and yes to the food.
+    mock_bot.request_user_choice = AsyncMock(side_effect=[1, 0])
+    mock_bot.request_user_input = AsyncMock(return_value=" 2.5 ")
+
+    async def scenario() -> None:
+        await engine.save(workflow)
+        await engine.run_by_hand(workflow.id, mock_user_find_by_id(4))
+
+    with fake_storage():
+        asyncio.run(scenario())
+
+    assert [call.args for call in mock_bot.request_user_choice.await_args_list] == [
+        ("Which supplement?", ["creatine", "vitamin_d"]),
+        ("With food?", ["Yes", "No"]),
+    ]
+    mock_bot.request_user_input.assert_awaited_once_with("Dose?")
+    # The optional one is not asked for: it takes its default.
+    assert record.texts == ["vitamin_d, 2.5, True, none"]
+
+
+@patch_user_interaction("spanreed.workflows.engine")
+def test_an_answer_that_is_not_a_number_starts_nothing(mock_bot: AsyncMock) -> None:
+    record = Record()
+    engine, workflow = _takes_inputs(record)
+    mock_bot.request_user_choice = AsyncMock(return_value=0)
+    mock_bot.request_user_input = AsyncMock(return_value="a lot")
+
+    async def scenario() -> None:
+        await engine.save(workflow)
+        await engine.run_by_hand(workflow.id, mock_user_find_by_id(4))
+
+    with fake_storage():
+        asyncio.run(scenario())
+
+    assert record.texts == []
+    assert mock_bot.send_message.call_args.args[0] == (
+        "“Test workflow” was not started. “a lot” is not a number."
+    )
+
+
+@patch_user_interaction("spanreed.workflows.engine")
+def test_a_test_or_a_step_cannot_run_a_workflow_that_needs_an_input(
+    mock_bot: AsyncMock,
+) -> None:
+    record = Record()
+    engine, workflow = _takes_inputs(record)
+
+    async def scenario() -> None:
+        await engine.save(workflow)
+        user = mock_user_find_by_id(4)
+        with pytest.raises(ValueError, match="A test gives the workflow no values."):
+            await engine.run_test(workflow, user, "now")
+        with pytest.raises(ValueError, match="cannot be run by a step: The input"):
+            await engine.run_called(workflow, user, manual=True, chain=())
+        # One whose inputs are all optional runs, with their defaults.
+        workflow.trigger.params = {"inputs": [{"name": "note", "default": "none"}]}
+        workflow.steps = [_record("one", "{{ trigger.inputs.note }}")]
+        await engine.save(workflow)
+        await engine.run_called(workflow, user, manual=True, chain=())
+
+    with fake_storage():
+        asyncio.run(scenario())
+
+    assert record.texts == ["none"]
 
 
 @patch_user_interaction("spanreed.workflows.engine")

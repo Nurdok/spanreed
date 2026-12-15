@@ -397,6 +397,58 @@ ends the loop too, where "Only continue if" ends only the round it is in.
 "When I run its command" is the trigger of a workflow that is only a command:
 it starts no run by itself.
 
+#### Inputs of a run
+
+A workflow that is started on purpose ("When I run its command", "When
+another workflow runs it") can declare **inputs**: the values that a run is
+started with. The workflow says which ones it takes, so whoever starts it,
+an AI agent among them, fills in only what the workflow asks for, and the
+workflow stays in control of what a value can change.
+
+```json
+"trigger": {
+  "block": "core.command",
+  "params": {
+    "inputs": [
+      {"name": "supplement", "type": "text", "required": true,
+       "allowed": ["creatine", "vitamin_d"]},
+      {"name": "note", "type": "text", "default": ""}
+    ]
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | Lower-case letters, digits and `_`, once in the workflow |
+| `type` | `text` (unless given), `number` or `bool` |
+| `required` | Whether a run must be given it |
+| `default` | The value of an optional input that is not given. Without one it is the empty value of the type: an empty text, 0 or false |
+| `allowed` | The only values that are accepted. Without it, any value of the type |
+| `help` | What it is, for whoever fills it in |
+
+Steps read a value as `{{ trigger.inputs.supplement }}`, next to
+`{{ trigger.date }}` and `{{ trigger.time }}`. Prefer `allowed` to a free
+text wherever the value decides what is written: a workflow that takes
+`supplement` as one of two names can only mark those two.
+
+- **An agent** gives the values with `run_workflow` (see [mcp.md](mcp.md)).
+  A name that is not declared, a required input that is missing, a value of
+  the wrong type or one that is not allowed is refused with what is wrong,
+  and nothing runs. A workflow that declares no inputs takes none.
+- **You**, running the command, are asked for each required input: a choice
+  between the allowed values, yes or no for a `bool`, a text otherwise. An
+  optional input is not asked for and takes its default.
+- **A step** that runs the workflow ("Run a workflow") cannot give values
+  yet: it runs a workflow whose inputs are all optional, with their
+  defaults, and fails for one with a required input. So does **Test**.
+- The values are in the history of the run, with the trigger, so it is
+  clear what a run was started with.
+
+In the editor the inputs are written as a JSON list, as above.
+
+![The inputs of a command, while editing](images/web-ui-workflow-inputs-desktop.png)
+
 ### The turn to talk
 
 Spanreed talks to a user about one thing at a time: a plugin takes the

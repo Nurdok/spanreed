@@ -19,16 +19,21 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from spanreed.config_form import HELP_KEY, described
-from spanreed.workflows.asking import Command, Priority, give_up_field, priority_field
+from spanreed.workflows.asking import (
+    Command,
+    CommandParams,
+    Priority,
+    Started,
+    give_up_field,
+    priority_field,
+)
 from spanreed.workflows.blocks import (
     Action,
     Block,
     BlockKind,
-    NoParams,
     StepContext,
     TriggerContext,
 )
-from spanreed.workflows.builtin import Tick
 
 # Indirection so that tests can say which one is picked.
 _choice = random.choice
@@ -48,8 +53,8 @@ class WhenCalled(Command):
     title = "When another workflow runs it"
 
     async def events(
-        self, ctx: TriggerContext, params: NoParams
-    ) -> AsyncGenerator[Tick, bool | None]:
+        self, ctx: TriggerContext, params: CommandParams
+    ) -> AsyncGenerator[Started, bool | None]:
         """Yield nothing: only another workflow, or the user, starts a run."""
         never = asyncio.Event()
         while not await never.wait():
