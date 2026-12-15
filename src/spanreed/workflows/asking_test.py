@@ -1,6 +1,7 @@
 """Tests of the blocks that ask the user something."""
 
 import asyncio
+import dataclasses
 import datetime
 from dataclasses import dataclass
 from typing import Any
@@ -19,6 +20,7 @@ from spanreed.workflows.asking import (
     AskText,
     AskTextInput,
     Command,
+    CommandParams,
     Stop,
     StopInput,
     asking_blocks,
@@ -27,12 +29,12 @@ from spanreed.workflows.asking import (
 from spanreed.workflows.blocks import (
     Action,
     BlockRegistry,
-    NoParams,
     NoQuestion,
     RunInfo,
     StepContext,
     StopRun,
     TriggerContext,
+    checked_inputs,
 )
 from spanreed.workflows.testing import fake_plugin
 from spanreed.workflows.values import from_data
@@ -429,7 +431,7 @@ def _trigger_ctx() -> TriggerContext:
 
 def test_a_command_starts_no_run_by_itself() -> None:
     async def scenario() -> None:
-        events = Command().events(_trigger_ctx(), NoParams())
+        events = Command().events(_trigger_ctx(), CommandParams())
         waiting = asyncio.ensure_future(anext(events))
         await asyncio.sleep(0.01)
         assert not waiting.done()
@@ -444,7 +446,9 @@ def test_a_command_gives_one_event_for_now_by_hand() -> None:
     ctx = _trigger_ctx()
 
     with patch("spanreed.workflows.asking._now", return_value=now):
-        (event,) = asyncio.run(Command().manual_events(ctx, NoParams(), NoQuestion()))
+        (event,) = asyncio.run(
+            Command().manual_events(ctx, CommandParams(), NoQuestion())
+        )
 
     local = now.astimezone(ctx.user.tzinfo)
     assert (event.date, event.time) == (
@@ -452,6 +456,114 @@ def test_a_command_gives_one_event_for_now_by_hand() -> None:
         local.strftime("%H:%M"),
     )
     assert Command.Manual is NoQuestion
+    assert event.inputs == {}
+
+
+def test_a_command_hands_on_the_values_that_the_run_was_given() -> None:
+    ctx = dataclasses.replace(_trigger_ctx(), inputs={"supplement": "creatine"})
+    params = CommandParams(inputs=[{"name": "supplement"}])  # type: ignore[list-item]
+
+    (event,) = asyncio.run(Command().manual_events(ctx, params, NoQuestion()))
+
+    assert event.inputs == {"supplement": "creatine"}
+    assert [entry.name for entry in Command().declared_inputs(params)] == ["supplement"]
+
+
+def test_a_declaration_of_inputs_has_to_hold_together() -> None:
+    for inputs, said in (
+        ([{"name": "Supplement"}], "must be lower-case letters"),
+        ([{"name": "a"}, {"name": "a"}], "two inputs with the name “a”"),
+        ([{"name": "a", "type": "date"}], "Type: Not one of the allowed values"),
+        ([{"name": "a", "allowed": [1]}], "its allowed value 1 is not"),
+        ([{"name": "a", "type": "number", "default": "1"}], "its default '1' is not"),
+        ([{"name": "a", "type": "number", "default": True}], "its default True"),
+        ([{"name": "a", "required": True, "default": "x"}], "one or the other"),
+        ([{"name": "a", "allowed": ["x"], "default": "y"}], "not one of its allowed"),
+    ):
+        with pytest.raises(ValueError, match=said):
+            from_data(CommandParams, {"inputs": inputs})
+
+    params = from_data(
+        CommandParams,
+        {
+            "inputs": [
+                {"name": "supplement", "required": True, "allowed": ["creatine"]},
+                {"name": "dose", "type": "number", "default": 5, "help": "In grams"},
+            ]
+        },
+    )
+    assert [entry.shown() for entry in params.inputs] == [
+        {
+            "name": "supplement",
+            "type": "text",
+            "required": True,
+            "allowed": ["creatine"],
+        },
+        {
+            "name": "dose",
+            "type": "number",
+            "required": False,
+            "default": 5,
+            "help": "In grams",
+        },
+    ]
+
+
+def test_a_run_is_given_only_what_the_workflow_declares() -> None:
+    declared = from_data(
+        CommandParams,
+        {
+            "inputs": [
+                {
+                    "name": "supplement",
+                    "required": True,
+                    "allowed": ["creatine", "vitamin_d"],
+                },
+                {"name": "dose", "type": "number", "default": 5},
+                {"name": "with_food", "type": "bool"},
+                {"name": "note"},
+            ]
+        },
+    ).inputs
+
+    # What is not given takes its default, or the empty value of its type.
+    assert checked_inputs(declared, {"supplement": "creatine"}) == {
+        "supplement": "creatine",
+        "dose": 5,
+        "with_food": False,
+        "note": "",
+    }
+    assert checked_inputs(
+        declared, {"supplement": "vitamin_d", "dose": 2.5, "with_food": True}
+    ) == {"supplement": "vitamin_d", "dose": 2.5, "with_food": True, "note": ""}
+
+    for given, said in (
+        ({}, "The input “supplement” is required."),
+        (None, "The input “supplement” is required."),
+        ({"supplement": "iron"}, "cannot be 'iron'. It is one of: 'creatine'"),
+        ({"supplement": "creatine", "dose": "5"}, "“dose” is a number, not '5'"),
+        ({"supplement": "creatine", "dose": True}, "“dose” is a number, not True"),
+        ({"supplement": "creatine", "with_food": 1}, "“with_food” is true or false"),
+        ({"supplement": "creatine", "note": 3}, "“note” is a text, not 3"),
+        (
+            {"supplement": "creatine", "key": "x"},
+            "There is no input “key”. This workflow takes: supplement, dose",
+        ),
+        (["creatine"], "The inputs are an object"),
+    ):
+        with pytest.raises(ValueError, match=said):
+            checked_inputs(declared, given)
+
+    # Everything that is wrong is said at once.
+    with pytest.raises(ValueError) as error:
+        checked_inputs(declared, {"key": "x", "dose": "5"})
+    assert str(error.value).count("input") == 3
+
+    # A workflow that declares nothing takes nothing.
+    assert checked_inputs([], {}) == {}
+    assert checked_inputs([], None) == {}
+    with pytest.raises(ValueError, match="This workflow takes no inputs."):
+        checked_inputs([], {"key": "x"})
 
 
 def test_stop_ends_the_whole_run() -> None:

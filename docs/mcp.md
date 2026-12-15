@@ -86,7 +86,7 @@ let a page call the MCP server: the server takes the header only.
 | `update_workflow` | Replace the name, trigger and steps of a workflow. It stays as on as it was and keeps its history |
 | `set_workflow_enabled` | Turn a workflow on or off |
 | `delete_workflow` | Delete a workflow and its history |
-| `run_workflow` | Start a workflow, as **Run now** does, and wait up to a minute for how it ended |
+| `run_workflow` | Start a workflow, as **Run now** does, with values for the inputs it declares, and wait up to a minute for how it ended |
 
 A workflow goes to and from an agent in the form of
 [a workflow as JSON](workflows.md#a-workflow-as-json), the same as **Export**
@@ -99,6 +99,17 @@ one that other workflows call, or one on a schedule. What the workflow asks
 goes to you, on Telegram or the web UI, and not to the agent. If the run is
 not over when the wait ends, the agent is told so and can look at
 `list_runs` later.
+
+An agent can hand a run values, but only the ones that the workflow
+[declares as its inputs](workflows.md#inputs-of-a-run): `run_workflow` takes
+`inputs`, a value for each declared name, and `list_workflows` and
+`get_workflow` show what a workflow declares. Anything else is refused
+before the run starts: a name that is not declared, a required input that
+is missing, a value of the wrong type, or one outside the allowed values.
+You are not asked for what an agent left out. A workflow that declares no
+inputs takes none, so it runs exactly as it is written. This is what lets a
+change to your notes go through a workflow made for that one change: the
+agent picks among what the workflow offers, and cannot write anything else.
 
 ## The protocol
 

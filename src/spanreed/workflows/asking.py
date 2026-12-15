@@ -32,9 +32,10 @@ from spanreed.workflows.blocks import (
     AskLoop,
     Block,
     BlockKind,
+    DeclaredInput,
     NoOutput,
-    NoParams,
     NoQuestion,
+    declared_inputs,
     StepContext,
     StopRun,
     Trigger,
@@ -76,11 +77,44 @@ def _now() -> datetime.datetime:
     return datetime.datetime.now(datetime.timezone.utc)
 
 
-class Command(Trigger[NoParams, Tick]):
+@dataclass
+class CommandParams:
+    """What a workflow that is started on purpose takes."""
+
+    inputs: list[DeclaredInput] = field(
+        default_factory=list,
+        metadata={
+            HELP_KEY: "The values that a run can be started with. A run is "
+            "given only these, each of its type and, if you list allowed "
+            "values, one of them. You are asked for the required ones when "
+            "you run the command"
+        },
+    )
+
+    def __post_init__(self) -> None:
+        """Check the declarations, and that no name is there twice."""
+        self.inputs = declared_inputs(self.inputs)
+
+
+@dataclass
+class Started(Tick):
+    """The event of a run that was started on purpose."""
+
+    inputs: dict[str, Any] = described(
+        "The values that the run was started with, by the names of the "
+        "inputs that the trigger declares: {{ trigger.inputs.<name> }}",
+        default_factory=dict,
+    )
+
+
+class Command(Trigger[CommandParams, Started]):
     """Start a run when the user runs the workflow's command, and only then.
 
     This is the trigger of a workflow that is a command: it is in the
     command menu of every surface under the workflow's command name.
+
+    The workflow can declare inputs: values that a run is started with.
+    Whoever starts it gives those and nothing else.
     """
 
     id = "core.command"
@@ -88,23 +122,31 @@ class Command(Trigger[NoParams, Tick]):
     Manual = NoQuestion
 
     async def events(
-        self, ctx: TriggerContext, params: NoParams
-    ) -> AsyncGenerator[Tick, bool | None]:
+        self, ctx: TriggerContext, params: CommandParams
+    ) -> AsyncGenerator[Started, bool | None]:
         """Yield nothing: only the user starts a run."""
         never = asyncio.Event()
         while not await never.wait():
             yield self._tick(ctx)
 
     async def manual_events(
-        self, ctx: TriggerContext, params: NoParams, answer: NoQuestion
-    ) -> list[Tick]:
-        """Return one event, for now."""
+        self, ctx: TriggerContext, params: CommandParams, answer: NoQuestion
+    ) -> list[Started]:
+        """Return one event, for now, with the values the run was given."""
         return [self._tick(ctx)]
 
+    def declared_inputs(self, params: CommandParams) -> list[DeclaredInput]:
+        """Return the inputs that the workflow declares."""
+        return list(params.inputs)
+
     @staticmethod
-    def _tick(ctx: TriggerContext) -> Tick:
+    def _tick(ctx: TriggerContext) -> Started:
         local = _now().astimezone(ctx.user.tzinfo)
-        return Tick(date=local.date().isoformat(), time=local.strftime("%H:%M"))
+        return Started(
+            date=local.date().isoformat(),
+            time=local.strftime("%H:%M"),
+            inputs=dict(ctx.inputs),
+        )
 
 
 @dataclass

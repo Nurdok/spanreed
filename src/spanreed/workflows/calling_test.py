@@ -8,7 +8,8 @@ from spanreed.interaction import commands
 from spanreed.interaction import engine as turns
 from spanreed.test_utils import mock_user_find_by_id, patch_user_interaction
 from spanreed.workflows.asking import AskText, Stop
-from spanreed.workflows.blocks import BlockRegistry, NoParams, NoQuestion
+from spanreed.workflows.asking import CommandParams
+from spanreed.workflows.blocks import BlockRegistry, NoQuestion
 from spanreed.workflows.builtin import SendMessage
 from spanreed.workflows.calling import (
     _is_on,
@@ -88,7 +89,7 @@ def test_the_calling_blocks_are_well_formed() -> None:
 
 def test_a_workflow_for_others_starts_no_run_by_itself() -> None:
     async def scenario() -> None:
-        events = WhenCalled().events(AsyncMock(), NoParams())
+        events = WhenCalled().events(AsyncMock(), CommandParams())
         waiting = asyncio.ensure_future(anext(events))
         await asyncio.sleep(0.01)
         assert not waiting.done()

@@ -63,6 +63,7 @@ from spanreed.workflows.blocks import (
     BlockRegistry,
     Branch,
     Called,
+    DeclaredInput,
     Interaction,
     Loop,
     ManualError,
@@ -72,6 +73,7 @@ from spanreed.workflows.blocks import (
     StopRun,
     Trigger,
     TriggerContext,
+    checked_inputs,
     manual_questions,
 )
 from spanreed.workflows.model import Step, Workflow
@@ -619,13 +621,39 @@ class WorkflowEngine:
     def _trigger_of(self, workflow: Workflow) -> Trigger:
         return cast(Trigger, self._registry.get(workflow.trigger.block))
 
-    def _trigger_context(self, workflow: Workflow, user: User) -> TriggerContext:
+    def _trigger_context(
+        self, workflow: Workflow, user: User, inputs: dict[str, Any] | None = None
+    ) -> TriggerContext:
         return TriggerContext(
             user=user,
             workflow_id=workflow.id,
             state=self._store.trigger_state(workflow.id),
             queue=self._store.queue(workflow.id),
+            inputs=inputs or {},
         )
+
+    def declared_inputs(self, workflow: Workflow) -> list[DeclaredInput]:
+        """Return the values that a run by hand of a workflow takes.
+
+        None for a workflow that cannot run: what is wrong with it is in
+        ``problems``.
+        """
+        trigger = self._registry.get(workflow.trigger.block)
+        if not isinstance(trigger, Trigger):
+            return []
+        try:
+            params = from_data(trigger.Params, workflow.trigger.params)
+        except ValueError:
+            return []
+        return trigger.declared_inputs(params)
+
+    def checked_inputs(self, workflow: Workflow, given: Any) -> dict[str, Any]:
+        """Return the values a run by hand starts with, for what it was given.
+
+        Raise ``ValueError`` with what is wrong if they are not what the
+        workflow declares: see ``blocks.checked_inputs``.
+        """
+        return checked_inputs(self.declared_inputs(workflow), given)
 
     async def _supervise(self, workflow: Workflow) -> None:
         """Run a workflow for each event of its trigger.
@@ -1404,8 +1432,15 @@ class WorkflowEngine:
         """
         trigger = self._trigger_of(workflow)
         params = from_data(trigger.Params, workflow.trigger.params)
+        try:
+            inputs = self.checked_inputs(workflow, {})
+        except ValueError as e:
+            # A step cannot give a workflow values yet.
+            raise ValueError(
+                f"“{workflow.name}” cannot be run by a step: {e}"
+            ) from None
         events = await trigger.manual_events(
-            self._trigger_context(workflow, user), params, NoQuestion()
+            self._trigger_context(workflow, user, inputs), params, NoQuestion()
         )
         if not events:
             raise ValueError(f"“{workflow.name}” has nothing to run for.")
@@ -1428,12 +1463,19 @@ class WorkflowEngine:
 
     # -- by hand ----------------------------------------------------------
 
-    async def run_by_hand(self, workflow_id: str, user: User) -> None:
+    async def run_by_hand(
+        self, workflow_id: str, user: User, inputs: dict[str, Any] | None = None
+    ) -> None:
         """Run a workflow because the user asked, and say how it went.
 
         This is what a workflow's command calls. Ask what the trigger wants
         to know first, then run the workflow for each event the trigger
         gives for the answer. The runs are not tried again if they fail.
+
+        ``inputs`` are the values for the inputs that the workflow
+        declares, from one who starts the run with them, such as an agent:
+        nothing is asked for then, and values that do not fit end it here.
+        Without them the user is asked for each required input.
 
         One run that asked or told the user something, and did not fail,
         is not summed up: it spoke for itself.
@@ -1460,7 +1502,17 @@ class WorkflowEngine:
             return
 
         params = from_data(trigger.Params, workflow.trigger.params)
-        trigger_ctx = self._trigger_context(workflow, user)
+        declared = trigger.declared_inputs(params)
+        try:
+            if inputs is None:
+                inputs = await self._ask_inputs(bot, declared)
+            inputs = checked_inputs(declared, inputs)
+        except ValueError as e:
+            await bot.send_message(
+                f"“{workflow.name}” was not started. {e}", parse_html=False
+            )
+            return
+        trigger_ctx = self._trigger_context(workflow, user, inputs)
         try:
             events = await trigger.manual_events(trigger_ctx, params, answer)
         except ManualError as e:
@@ -1532,13 +1584,54 @@ class WorkflowEngine:
             if not (isinstance(trigger, Trigger) and trigger.Manual is NoQuestion):
                 return None
             params = from_data(trigger.Params, workflow.trigger.params)
+            try:
+                inputs = checked_inputs(trigger.declared_inputs(params), {})
+            except ValueError as e:
+                raise ValueError(
+                    f"A test gives the workflow no values. {e} Run it by hand."
+                ) from None
             events = await trigger.manual_events(
-                self._trigger_context(workflow, user), params, NoQuestion()
+                self._trigger_context(workflow, user, inputs), params, NoQuestion()
             )
             if not events:
                 return None
             event = events[0]
         return await self._run(workflow, user, event, manual=True, attempt=1, test=True)
+
+    @staticmethod
+    async def _ask_inputs(
+        bot: UserInteractionApi, declared: list[DeclaredInput]
+    ) -> dict[str, Any]:
+        """Ask the user for each required input of a run they start.
+
+        An optional input is not asked for: it takes its default. Raise
+        ``ValueError`` if an answer is not a value of the input's type.
+        """
+        given: dict[str, Any] = {}
+        for entry in declared:
+            if not entry.required:
+                continue
+            prompt = entry.help or f"{entry.name.replace('_', ' ').capitalize()}?"
+            if entry.allowed:
+                choice = await bot.request_user_choice(
+                    prompt, [str(value) for value in entry.allowed]
+                )
+                given[entry.name] = entry.allowed[choice]
+            elif entry.type == "bool":
+                given[entry.name] = (
+                    await bot.request_user_choice(prompt, ["Yes", "No"]) == 0
+                )
+            else:
+                answer = (await bot.request_user_input(prompt)).strip()
+                if entry.type == "number":
+                    try:
+                        number = float(answer)
+                    except ValueError:
+                        raise ValueError(f"“{answer}” is not a number.") from None
+                    given[entry.name] = int(number) if number.is_integer() else number
+                else:
+                    given[entry.name] = answer
+        return given
 
     @staticmethod
     async def _ask(

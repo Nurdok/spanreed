@@ -35,7 +35,7 @@ import json
 import re
 import typing
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -51,7 +51,7 @@ from spanreed.interaction import UserInteractionApi
 from spanreed.interaction.surface import MessageHandle
 from spanreed.user import User
 from spanreed.workflows.values import from_whole_data, whole_data
-from spanreed.config_form import described
+from spanreed.config_form import HELP_KEY, described
 
 if TYPE_CHECKING:
     from spanreed.plugin import Plugin
@@ -136,6 +136,169 @@ class NoParams:
 @dataclass
 class NoQuestion:
     """The question of a trigger that a manual run starts without asking."""
+
+
+_INPUT_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+# What a declared input of each type is called, and the value of one that
+# is optional, has no default and was not given.
+_INPUT_TYPES: dict[str, tuple[str, Any]] = {
+    "text": ("a text", ""),
+    "number": ("a number", 0),
+    "bool": ("true or false", False),
+}
+
+
+def _fits(kind: str, value: Any) -> bool:
+    """Return whether a value is of the type of a declared input."""
+    if kind == "bool":
+        return isinstance(value, bool)
+    if kind == "number":
+        return not isinstance(value, bool) and isinstance(value, (int, float))
+    return isinstance(value, str)
+
+
+@dataclass
+class DeclaredInput:
+    """A value that a workflow takes when it is started.
+
+    The workflow says which values it takes, so that whoever starts it,
+    an agent among them, can fill in only what it asks for.
+    """
+
+    name: str = field(
+        metadata={
+            HELP_KEY: "Lower-case letters, digits and “_”. Steps read the "
+            "value as {{ trigger.inputs.<name> }}"
+        }
+    )
+    type: Literal["text", "number", "bool"] = "text"
+    required: bool = field(
+        default=False, metadata={HELP_KEY: "Whether a run must be given it"}
+    )
+    default: str | float | bool | None = field(
+        default=None,
+        metadata={HELP_KEY: "The value of an optional input that is not given"},
+    )
+    allowed: list[Any] = field(
+        default_factory=list,
+        metadata={HELP_KEY: "The only values that are accepted. Empty: any"},
+    )
+    help: str = field(
+        default="", metadata={HELP_KEY: "What it is, for whoever fills it in"}
+    )
+
+    def __post_init__(self) -> None:
+        """Check that the declaration holds together."""
+        if not isinstance(self.name, str) or not _INPUT_NAME_RE.match(self.name):
+            raise ValueError(
+                f"The name of an input, “{self.name}”, must be lower-case "
+                "letters, digits and “_”, and start with a letter."
+            )
+        if self.type not in _INPUT_TYPES:
+            raise ValueError(
+                f"The input “{self.name}” has the type “{self.type}”. The "
+                "types are text, number and bool."
+            )
+        words = _INPUT_TYPES[self.type][0]
+        for value in self.allowed:
+            if not _fits(self.type, value):
+                raise ValueError(
+                    f"The input “{self.name}” is {words}, and its allowed "
+                    f"value {value!r} is not."
+                )
+        if self.default is None:
+            return
+        if self.required:
+            raise ValueError(
+                f"The input “{self.name}” is required, so its default is "
+                "never used. Give one or the other."
+            )
+        if not _fits(self.type, self.default):
+            raise ValueError(
+                f"The input “{self.name}” is {words}, and its default "
+                f"{self.default!r} is not."
+            )
+        if self.allowed and self.default not in self.allowed:
+            raise ValueError(
+                f"The default of the input “{self.name}”, {self.default!r}, "
+                "is not one of its allowed values."
+            )
+
+    def shown(self) -> dict[str, Any]:
+        """Return the declaration as JSON data, without what is not set."""
+        data: dict[str, Any] = {
+            "name": self.name,
+            "type": self.type,
+            "required": self.required,
+        }
+        if self.default is not None:
+            data["default"] = self.default
+        if self.allowed:
+            data["allowed"] = list(self.allowed)
+        if self.help:
+            data["help"] = self.help
+        return data
+
+
+def declared_inputs(written: Any) -> list[DeclaredInput]:
+    """Return the inputs that a trigger's parameter declares, checked.
+
+    ``written`` is the list as the workflow holds it. Raise ``ValueError``
+    if a declaration does not hold together, or a name is there twice.
+    """
+    found: list[DeclaredInput] = []
+    for entry in written or []:
+        if isinstance(entry, dict):
+            entry = DeclaredInput(**entry)
+        if any(entry.name == other.name for other in found):
+            raise ValueError(f"There are two inputs with the name “{entry.name}”.")
+        found.append(entry)
+    return found
+
+
+def checked_inputs(declared: list[DeclaredInput], given: Any) -> dict[str, Any]:
+    """Return the values that a run starts with, or say what is wrong with them.
+
+    ``given`` is what the one who starts the run gave, by name. Every
+    declared input comes back with a value: the one given, or its default,
+    or the empty value of its type. Raise ``ValueError`` with everything
+    that is wrong: a name that is not declared, a required input that is
+    missing, a value of the wrong type, or one that is not allowed.
+    """
+    if given is None:
+        given = {}
+    if not isinstance(given, dict):
+        raise ValueError("The inputs are an object: a value for each name.")
+    by_name = {entry.name: entry for entry in declared}
+    wrong = []
+    unknown = sorted(str(name) for name in given if name not in by_name)
+    if unknown and not declared:
+        wrong.append("This workflow takes no inputs.")
+    elif unknown:
+        names = ", ".join(f"“{name}”" for name in unknown)
+        takes = ", ".join(by_name)
+        wrong.append(f"There is no input {names}. This workflow takes: {takes}.")
+    values: dict[str, Any] = {}
+    for entry in declared:
+        words, empty = _INPUT_TYPES[entry.type]
+        if entry.name not in given:
+            if entry.required:
+                wrong.append(f"The input “{entry.name}” is required.")
+            values[entry.name] = empty if entry.default is None else entry.default
+            continue
+        value = given[entry.name]
+        if not _fits(entry.type, value):
+            wrong.append(f"The input “{entry.name}” is {words}, not {value!r}.")
+        elif entry.allowed and value not in entry.allowed:
+            allowed = ", ".join(repr(one) for one in entry.allowed)
+            wrong.append(
+                f"The input “{entry.name}” cannot be {value!r}. It is one "
+                f"of: {allowed}."
+            )
+        values[entry.name] = value
+    if wrong:
+        raise ValueError(" ".join(wrong))
+    return values
 
 
 _UNITS = {
@@ -491,6 +654,9 @@ class TriggerContext:
     workflow_id: str
     state: TriggerState
     queue: EventQueue
+    # The values that a run by hand was started with, checked against what
+    # the trigger declares. Empty for a trigger that declares none.
+    inputs: dict[str, Any] = field(default_factory=dict)
 
 
 def _type_arguments(cls: type, generic: type) -> tuple[Any, ...] | None:
@@ -791,6 +957,14 @@ class Trigger(Block, Generic[ParamsT, EventT]):
         ``event`` is one that ``manual_events`` returned. Nothing is done
         by default.
         """
+
+    def declared_inputs(self, params: ParamsT) -> list[DeclaredInput]:
+        """Return the values that a run by hand of the workflow takes.
+
+        None by default. The engine checks what a run is given against
+        them, and hands the values to ``manual_events`` as ``ctx.inputs``.
+        """
+        return []
 
 
 class PushTrigger(Trigger[ParamsT, EventT]):
