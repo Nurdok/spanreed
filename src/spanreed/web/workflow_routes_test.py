@@ -199,6 +199,8 @@ def test_a_workflow_is_shown_as_its_trigger_and_its_steps() -> None:
             assert [(out["name"], out["type"]) for out in find["outputs"]] == [
                 ("tasks", "list"),
                 ("count", "whole number"),
+                ("found", "list of items"),
+                ("text", "text"),
             ]
             # Inputs are shown as they are stored, templates and all.
             assert _shown(check["fields"]) == [
@@ -227,6 +229,9 @@ def test_an_input_that_is_not_stored_shows_its_default() -> None:
             assert _shown(shown["steps"][0]["fields"]) == [
                 {"name": "label", "label": "Label", "value": "spanreed/no-overdue"},
                 {"name": "due", "label": "Due", "value": "any"},
+                {"name": "start", "label": "Start", "value": ""},
+                {"name": "end", "label": "End", "value": ""},
+                {"name": "query", "label": "Query", "value": ""},
             ]
 
     asyncio.run(run())
@@ -376,7 +381,12 @@ def test_run_now_runs_the_workflow_as_a_conversation_on_the_page() -> None:
                 "Find tasks",
                 "Only continue if",
             ]
-            assert run_["steps"][0]["outputs"] == {"tasks": [], "count": 0}
+            assert run_["steps"][0]["outputs"] == {
+                "tasks": [],
+                "count": 0,
+                "found": [],
+                "text": "",
+            }
             listed = (await _json(await client.get("/app/api/workflows")))["workflows"]
             assert listed[0]["last_run"]["id"] == run_["id"]
 
@@ -390,6 +400,10 @@ def test_saving_what_is_shown_changes_nothing() -> None:
     async def run() -> None:
         async with _workflows_app() as (client, engine, _):
             workflow = await _install(engine)
+            # The page sends every input that it shows, so an input that
+            # the recipe leaves out is stored at its default.
+            workflow.steps[0].inputs.update(start="", end="", query="")
+            await engine.save(workflow)
             before = workflow.to_data()
             await _login(client)
             url = f"/app/api/workflows/{workflow.id}"
@@ -426,7 +440,13 @@ def test_the_editor_changes_the_values_of_a_workflow() -> None:
             stored = await engine.store.get(workflow.id)
             assert stored is not None
             assert stored.trigger.params == {"every": 6, "unit": "hours"}
-            assert stored.steps[0].inputs == {"label": "chores", "due": "overdue"}
+            assert stored.steps[0].inputs == {
+                "label": "chores",
+                "due": "overdue",
+                "start": "",
+                "end": "",
+                "query": "",
+            }
             assert stored.steps[3].inputs == {
                 "message": "Moved {{ find.count }} tasks."
             }
@@ -803,11 +823,19 @@ def test_the_catalog_lists_the_blocks_with_a_card_for_a_new_step() -> None:
             assert [
                 (f["name"], f["edit"]["control"], f["edit"]["required"])
                 for f in find["card"]["fields"]
-            ] == [("label", "text", True), ("due", "choice", False)]
+            ] == [
+                ("label", "text", False),
+                ("due", "choice", False),
+                ("start", "text", False),
+                ("end", "text", False),
+                ("query", "text", False),
+            ]
             assert find["card"]["fields"][1]["edit"]["text"] == "any"
             assert [out["name"] for out in find["card"]["outputs"]] == [
                 "tasks",
                 "count",
+                "found",
+                "text",
             ]
             # A block that holds steps says which lists it has.
             assert blocks["core.for-each"]["card"]["lanes"] == [

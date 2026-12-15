@@ -149,6 +149,16 @@ class Todoist:
         query = f"@{label} & overdue"
         return await self._collect(self._api.filter_tasks, query=query)
 
+    async def get_open_tasks(self, label: str = "") -> list[Task]:
+        """Return every open task, or every open one that has the label."""
+        if label:
+            return await self._collect(self._api.get_tasks, label=label)
+        return await self._collect(self._api.get_tasks)
+
+    async def get_overdue_tasks(self) -> list[Task]:
+        """Return every open task that is overdue."""
+        return await self._collect(self._api.filter_tasks, query="overdue")
+
     async def set_due_date_to_today(self, task: Task) -> None:
         self._logger.info(f"Updating {format_task(task)} due date to today")
         self._logger.info(f"{task.due=}")
