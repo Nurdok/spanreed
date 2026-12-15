@@ -7,7 +7,9 @@ calendar and find the events of a stretch of time.
 from __future__ import annotations
 
 import datetime
+import re
 from dataclasses import dataclass, field
+from typing import Any
 
 from spanreed.apis.google_calendar import CalendarEvent, GoogleCalendar
 from spanreed.config_form import HELP_KEY, described
@@ -20,6 +22,41 @@ _CALENDAR_HELP = (
 )
 _HOUR = datetime.timedelta(hours=1)
 _DAY = datetime.timedelta(days=1)
+# What an email address looks like: something, an @, and a name with a dot.
+_EMAIL_RE = re.compile(r"^[^@\s<>,;]+@[^@\s<>,;]+\.[^@\s<>,;.]+$")
+
+
+def _guests(written: Any) -> list[str]:
+    """Return the email addresses of the guests, each once.
+
+    ``written`` is a list of addresses, or a text with commas between
+    them. Raise ``ValueError`` that names what is not an email address.
+    """
+    if written is None:
+        return []
+    if isinstance(written, str):
+        written = re.split(r"[,;\n]", written)
+    if not isinstance(written, (list, tuple)):
+        raise ValueError(
+            "The guests are a list of email addresses, or a text with commas "
+            "between them."
+        )
+    found: dict[str, str] = {}
+    wrong = []
+    for entry in written:
+        address = entry.strip() if isinstance(entry, str) else entry
+        if address == "":
+            continue
+        if not isinstance(address, str) or not _EMAIL_RE.match(address):
+            wrong.append(f"“{address}”")
+        else:
+            found.setdefault(address.casefold(), address)
+    if wrong:
+        is_not = (
+            "is not an email address" if len(wrong) == 1 else "are not email addresses"
+        )
+        raise ValueError(f"The guest {', '.join(wrong)} {is_not}. No event was added.")
+    return list(found.values())
 
 
 def _span(
@@ -70,6 +107,14 @@ class CreateEventInput:
     location: str = ""
     description: str = field(default="", metadata={HELP_KEY: "The notes of the event"})
     calendar: str = field(default="primary", metadata={HELP_KEY: _CALENDAR_HELP})
+    guests: list[str] | str = field(
+        default_factory=list,
+        metadata={
+            HELP_KEY: "The email addresses of the people to invite: a list, "
+            "or a text with commas between them. Google sends each an "
+            "invitation. Empty: no guests"
+        },
+    )
 
 
 @dataclass
@@ -89,13 +134,18 @@ class CreateEventOutput:
     label: str = described(
         "The event in a line, to send: Dinner at Dana's (2026-12-18 20:00)",
     )
+    guests: list[str] = described(
+        "The email addresses of the guests that the event has. Empty if it " "has none",
+    )
 
 
 class CreateEvent(Action[CreateEventInput, CreateEventOutput]):
-    """Add an event to Google Calendar.
+    """Add an event to Google Calendar, and invite guests to it if wanted.
 
     The event with this title at this time is added once: a step that runs
     again, or a second workflow that finds the same event, adds nothing.
+    The guests are not part of that: an event that is there already keeps
+    the guests it has, and nobody is invited again or added to it.
     """
 
     id = "google-calendar.create-event"
@@ -108,6 +158,7 @@ class CreateEvent(Action[CreateEventInput, CreateEventOutput]):
         if not inputs.title.strip():
             raise ValueError("An event needs a title.")
         start, end = _span(inputs.start, inputs.end, ctx.user.tzinfo)
+        guests = _guests(inputs.guests)
 
         event, created = await GoogleCalendar(ctx.user).create_event(
             title=" ".join(inputs.title.split()),
@@ -116,6 +167,7 @@ class CreateEvent(Action[CreateEventInput, CreateEventOutput]):
             location=inputs.location.strip(),
             description=inputs.description.strip(),
             calendar=inputs.calendar.strip() or "primary",
+            guests=guests,
         )
         return CreateEventOutput(
             created=created,
@@ -126,6 +178,7 @@ class CreateEvent(Action[CreateEventInput, CreateEventOutput]):
             all_day=event.all_day,
             link=event.link,
             label=event.label,
+            guests=list(event.guests),
         )
 
 

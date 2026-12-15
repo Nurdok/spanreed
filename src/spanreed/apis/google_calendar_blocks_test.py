@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 import datetime
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -79,7 +80,9 @@ def test_an_event_takes_an_hour_in_the_users_timezone_unless_told_otherwise() ->
         location="",
         description="",
         calendar="primary",
+        guests=[],
     )
+    assert output.guests == []
     assert (output.created, output.id, output.title) == (
         True,
         "abc",
@@ -124,6 +127,68 @@ def test_a_day_is_an_event_of_the_whole_day() -> None:
         datetime.date(2026, 12, 18),
     )
     assert three_days.await_args_list[0].kwargs["end"] == datetime.date(2026, 12, 20)
+
+
+def test_the_guests_are_a_list_or_a_text_and_each_is_invited_once() -> None:
+    _, listed = _create(
+        title="Dinner",
+        start="2026-12-18 20:00",
+        guests=[" dana@example.com ", "noam@example.org", "Dana@Example.com", ""],
+    )
+    _, written = _create(
+        title="Dinner",
+        start="2026-12-18 20:00",
+        guests="dana@example.com, noam@example.org;\nmaya+cal@example.co.il",
+    )
+    _, none = _create(title="Dinner", start="2026-12-18 20:00", guests=" ")
+
+    assert listed.await_args_list[0].kwargs["guests"] == [
+        "dana@example.com",
+        "noam@example.org",
+    ]
+    assert written.await_args_list[0].kwargs["guests"] == [
+        "dana@example.com",
+        "noam@example.org",
+        "maya+cal@example.co.il",
+    ]
+    assert none.await_args_list[0].kwargs["guests"] == []
+
+
+def test_the_guests_that_the_event_has_come_back() -> None:
+    invited = dataclasses.replace(DINNER, guests=["dana@example.com"])
+    create = AsyncMock(return_value=(invited, True))
+    inputs = CreateEventInput(
+        title="Dinner", start="2026-12-18 20:00", guests=["dana@example.com"]
+    )
+
+    with patch(
+        "spanreed.apis.google_calendar_blocks.GoogleCalendar.create_event", new=create
+    ):
+        output = asyncio.run(CreateEvent().run(_ctx(), inputs))
+
+    assert output.guests == ["dana@example.com"]
+
+
+@pytest.mark.parametrize(
+    "guests, said",
+    [
+        (["dana@example.com", "Noam"], "The guest “Noam” is not an email address."),
+        ("dana@example, a b@example.com", "“dana@example”, “a b@example.com” are not"),
+        (["Dana <dana@example.com>"], "is not an email address"),
+        ([3], "The guest “3” is not an email address"),
+        ({"dana@example.com": True}, "The guests are a list of email addresses"),
+    ],
+)
+def test_a_guest_that_is_no_email_address_adds_no_event(guests: Any, said: str) -> None:
+    create = AsyncMock()
+    inputs = CreateEventInput(title="Dinner", start="2026-12-18 20:00", guests=guests)
+
+    with patch(
+        "spanreed.apis.google_calendar_blocks.GoogleCalendar.create_event", new=create
+    ), pytest.raises(ValueError, match=said):
+        asyncio.run(CreateEvent().run(_ctx(), inputs))
+
+    create.assert_not_awaited()
 
 
 def test_an_event_that_was_there_says_that_it_was_not_added() -> None:
