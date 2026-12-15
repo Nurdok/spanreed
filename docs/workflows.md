@@ -757,6 +757,31 @@ their own lists of skipped scans.
 
 ### Todoist
 
+`todoist.find-tasks` finds open tasks. Everything that is given has to
+hold for a task, and with nothing given every open task is found:
+
+- **Label**: only tasks that have the label, written without the "@".
+- **Due** `overdue`: only tasks that are overdue.
+- **Start** and **End**: only tasks that are due in that stretch of time,
+  written as for `google-calendar.find-events`: a day (`2026-12-18`) or a
+  time on a day (`2026-12-18 20:00`), in the timezone of the user's
+  profile. Without an end, the stretch is the day of the start. A task
+  that is due on a day, without a time, is due all of that day. A task
+  without a due date is in no stretch. Of a task that comes up again and
+  again, only the next time counts: that is all Todoist says of it.
+- **Query**: only tasks whose name or notes hold every one of the words,
+  in upper or lower case.
+
+It gives `count`, and the tasks three ways: `tasks`, as "Set due date"
+takes them; `found`, a list in which each task has its `id`, `content`,
+`description`, `due` (`2026-12-13 07:30`, `2026-12-13`, or empty),
+`recurring`, `labels`, `link` and a `label` to show it by, such as
+`Sign the form (2026-12-13 07:30)`; and `text`, those labels one on a
+line, to put in a prompt. The earliest task comes first, and the tasks
+without a due date last. A search by a stretch of time or by words reads
+every open task from Todoist, or every open one with the label, and
+picks from them.
+
 `todoist.create-task` adds a task: its name, and optionally when it is
 due, notes, labels (without the "@") and the id of a project. Without a
 project the task goes to the inbox. It gives the `id` of the task, its
@@ -1123,7 +1148,7 @@ An action names its input and output dataclasses as type arguments:
 ```python
 @dataclass
 class FindTasksInput:
-    label: str
+    label: str = ""
     due: Literal["any", "overdue"] = "any"
 
 @dataclass

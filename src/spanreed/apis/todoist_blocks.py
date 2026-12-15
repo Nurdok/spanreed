@@ -14,13 +14,63 @@ from spanreed.workflows.blocks import Action, Block, StepContext
 from spanreed.workflows.when import when
 
 
+_DAY = datetime.timedelta(days=1)
+
+
 @dataclass
 class FindTasksInput:
     """Which tasks to find."""
 
-    # Without the "@".
-    label: str
+    label: str = field(
+        default="",
+        metadata={
+            HELP_KEY: "Only tasks that have this label, written without the "
+            "“@”. Empty: tasks with any label, or none"
+        },
+    )
     due: Literal["any", "overdue"] = "any"
+    start: str = field(
+        default="",
+        metadata={
+            HELP_KEY: "Only tasks that are due from here on: a day "
+            "(2026-12-18), or a time on a day (2026-12-18 20:00), in the "
+            "timezone of your profile. Empty: whenever a task is due, and "
+            "tasks without a due date too"
+        },
+    )
+    end: str = field(
+        default="",
+        metadata={
+            HELP_KEY: "As the start: a time, or the last day. Empty: the end "
+            "of the day of the start"
+        },
+    )
+    query: str = field(
+        default="",
+        metadata={
+            HELP_KEY: "Words that the name or the notes of the task hold. "
+            "Empty: every task"
+        },
+    )
+
+
+@dataclass
+class FoundTask:
+    """An open task, in values that a step can show and compare."""
+
+    id: str = described("The id that Todoist gives the task")
+    content: str = described("The name of the task")
+    description: str = described("The notes of the task")
+    due: str = described(
+        "When it is due, in the timezone of your profile: “2026-12-13 07:30”, "
+        "“2026-12-13”, or empty for a task without a due date",
+    )
+    recurring: bool = described("Whether the task comes up again and again")
+    labels: list[str] = described("The labels of the task, without the “@”")
+    link: str = described("The address of the task in Todoist")
+    label: str = described(
+        "The task in a line, to show it by: Sign the form (2026-12-13 07:30)",
+    )
 
 
 @dataclass
@@ -31,22 +81,157 @@ class FindTasksOutput:
         "The tasks that were found. “Set due date” takes them",
     )
     count: int = described("How many tasks were found")
+    found: list[FoundTask] = described(
+        "The same tasks, the earliest due first and the ones without a due "
+        "date last. Each has its “content”, its “due” and a “label” to show "
+        "it by",
+        default_factory=list,
+    )
+    text: str = described(
+        "The labels of the tasks, one on a line. Empty if none was found",
+        default="",
+    )
+
+
+def _midnight(day: datetime.date, tz: datetime.tzinfo) -> datetime.datetime:
+    return datetime.datetime.combine(day, datetime.time(), tzinfo=tz)
+
+
+def _due_of(task: Any, tz: datetime.tzinfo) -> datetime.datetime | datetime.date | None:
+    """Return when a task is due: a moment in the timezone, a day, or ``None``.
+
+    Todoist gives a time without a timezone for a task whose time is the
+    same wherever its owner is. It is read in the timezone of the profile.
+    """
+    at = getattr(getattr(task, "due", None), "date", None)
+    if isinstance(at, datetime.datetime):
+        return at.replace(tzinfo=tz) if at.tzinfo is None else at.astimezone(tz)
+    return at if isinstance(at, datetime.date) else None
+
+
+def _link_of(task: Any) -> str:
+    return str(
+        getattr(task, "url", "") or f"https://app.todoist.com/app/task/{task.id}"
+    )
+
+
+def _found(task: Any, tz: datetime.tzinfo) -> FoundTask:
+    at = _due_of(task, tz)
+    if isinstance(at, datetime.datetime):
+        due = f"{at:%Y-%m-%d %H:%M}"
+    else:
+        due = at.isoformat() if at else ""
+    content = str(task.content)
+    return FoundTask(
+        id=str(task.id),
+        content=content,
+        description=str(getattr(task, "description", "") or ""),
+        due=due,
+        recurring=bool(getattr(getattr(task, "due", None), "is_recurring", False)),
+        labels=[str(label) for label in getattr(task, "labels", None) or []],
+        link=_link_of(task),
+        label=f"{content} ({due})" if due else content,
+    )
+
+
+def _stretch(
+    start: str, end: str, tz: datetime.tzinfo
+) -> tuple[datetime.datetime, datetime.datetime] | None:
+    """Return the stretch of time that was written, or ``None`` for any time."""
+    if not start.strip():
+        if end.strip():
+            raise ValueError("An end needs a start: from when the tasks are due.")
+        return None
+    first = when(start, tz)
+    if not isinstance(first, datetime.datetime):
+        first = _midnight(first, tz)
+    if not end.strip():
+        # To the end of the day that the start is on.
+        last = _midnight(first.astimezone(tz).date(), tz) + _DAY
+    else:
+        written = when(end, tz)
+        if isinstance(written, datetime.datetime):
+            last = written
+        else:
+            last = _midnight(written, tz) + _DAY
+    if last <= first:
+        raise ValueError("The stretch of time ends before it starts.")
+    return first, last
+
+
+def _is_due_in(
+    at: datetime.datetime | datetime.date | None,
+    stretch: tuple[datetime.datetime, datetime.datetime],
+    tz: datetime.tzinfo,
+) -> bool:
+    """Return whether a task is due in a stretch of time.
+
+    A task that is due on a day, without a time, is due all of that day.
+    """
+    first, last = stretch
+    if at is None:
+        return False
+    if isinstance(at, datetime.datetime):
+        return first <= at < last
+    return _midnight(at, tz) < last and _midnight(at, tz) + _DAY > first
+
+
+def _order(
+    at: datetime.datetime | datetime.date | None, tz: datetime.tzinfo
+) -> tuple[bool, datetime.datetime]:
+    if at is None:
+        return True, datetime.datetime.max.replace(tzinfo=datetime.timezone.utc)
+    if isinstance(at, datetime.datetime):
+        return False, at
+    return False, _midnight(at, tz)
 
 
 class FindTasks(Action[FindTasksInput, FindTasksOutput]):
-    """Find the open tasks that have a label."""
+    """Find open tasks: by a label, by when they are due, by words.
+
+    Everything that is given has to hold for a task. With nothing given,
+    every open task is found.
+    """
 
     id = "todoist.find-tasks"
     title = "Find tasks"
 
     async def run(self, ctx: StepContext, inputs: FindTasksInput) -> FindTasksOutput:
-        """Return the tasks with the label, or only the overdue ones."""
+        """Return the open tasks that everything that is given holds for."""
+        tz = ctx.user.tzinfo
+        stretch = _stretch(inputs.start, inputs.end, tz)
+        label = inputs.label.strip().removeprefix("@")
+        words = inputs.query.casefold().split()
         todoist = await Todoist.for_user(ctx.user)
         if inputs.due == "overdue":
-            tasks = await todoist.get_overdue_tasks_with_label(inputs.label)
+            if label:
+                tasks = await todoist.get_overdue_tasks_with_label(label)
+            else:
+                tasks = await todoist.get_overdue_tasks()
+        elif label and stretch is None and not words:
+            tasks = await todoist.get_tasks_with_label(label)
         else:
-            tasks = await todoist.get_tasks_with_label(inputs.label)
-        return FindTasksOutput(tasks=tasks, count=len(tasks))
+            tasks = await todoist.get_open_tasks(label)
+
+        kept = []
+        for task in tasks:
+            at = _due_of(task, tz)
+            if stretch is not None and not _is_due_in(at, stretch, tz):
+                continue
+            held = f"{task.content}\n{getattr(task, 'description', '') or ''}"
+            if not all(word in held.casefold() for word in words):
+                continue
+            kept.append((task, at))
+        # The earliest first. Tasks that are due together, or never, stay in
+        # the order Todoist gave them.
+        kept.sort(key=lambda pair: _order(pair[1], tz))
+        found = [_found(task, tz) for task, _ in kept]
+        return FindTasksOutput(
+            tasks=[task for task, _ in kept],
+            count=len(kept),
+            found=found,
+            text="\n".join(task.label for task in found),
+        )
 
 
 @dataclass
@@ -316,10 +501,7 @@ class CreateTask(Action[CreateTaskInput, CreateTaskOutput]):
         )
         return CreateTaskOutput(
             id=str(task.id),
-            link=str(
-                getattr(task, "url", "")
-                or f"https://app.todoist.com/app/task/{task.id}"
-            ),
+            link=_link_of(task),
             content=str(task.content),
             due=due_text,
         )

@@ -1,3 +1,4 @@
+from typing import Any
 import asyncio
 from types import SimpleNamespace
 from unittest.mock import create_autospec
@@ -148,3 +149,28 @@ def test_set_due_date_to_today_non_recurring_sets_today() -> None:
     asyncio.run(td.set_due_date_to_today(task))
 
     td._api.update_task.assert_awaited_once_with("5", due_string="today")
+
+
+def test_the_open_tasks_are_all_of_them_or_the_ones_with_a_label() -> None:
+    td = _todoist()
+    api: Any = td._api
+    task = _task("1")
+    api.get_tasks.return_value = _pages([task])
+
+    assert asyncio.run(td.get_open_tasks()) == [task]
+    api.get_tasks.assert_awaited_once_with()
+
+    api.get_tasks.reset_mock()
+    api.get_tasks.return_value = _pages([task])
+    assert asyncio.run(td.get_open_tasks("chores")) == [task]
+    api.get_tasks.assert_awaited_once_with(label="chores")
+
+
+def test_the_overdue_tasks_of_any_label_are_asked_of_todoist() -> None:
+    td = _todoist()
+    api: Any = td._api
+    task = _task("1")
+    api.filter_tasks.return_value = _pages([task])
+
+    assert asyncio.run(td.get_overdue_tasks()) == [task]
+    api.filter_tasks.assert_awaited_once_with(query="overdue")

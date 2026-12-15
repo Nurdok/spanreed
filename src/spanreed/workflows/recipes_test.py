@@ -145,7 +145,10 @@ def _run_no_overdue(mock_bot: AsyncMock, tasks: list[Any]) -> tuple[Any, list[An
 
 @patch_user_interaction("spanreed.workflows.engine")
 def test_no_overdue_moves_the_overdue_tasks_and_says_so(mock_bot: AsyncMock) -> None:
-    tasks = [MagicMock(name="one", spec=Task), MagicMock(name="two", spec=Task)]
+    tasks = [
+        MagicMock(name=name, spec=Task, id=name, content=name, due=None)
+        for name in ("one", "two")
+    ]
 
     todoist, (run,) = _run_no_overdue(mock_bot, tasks)
 

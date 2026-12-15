@@ -14,6 +14,7 @@ from spanreed.apis.todoist_blocks import (
     FindTasks,
     FindTasksInput,
     FindTasksOutput,
+    FoundTask,
     ReadTally,
     ReadTallyInput,
     SetDueDate,
@@ -39,16 +40,45 @@ def _task(name: str) -> MagicMock:
     return MagicMock(name=name, spec=Task)
 
 
+def _open(
+    id: str,
+    content: str,
+    due: datetime.date | None = None,
+    description: str = "",
+    labels: list[str] | None = None,
+    recurring: bool = False,
+) -> SimpleNamespace:
+    """Return a task as Todoist gives it, as far as the blocks read it."""
+    return SimpleNamespace(
+        id=id,
+        content=content,
+        description=description,
+        labels=labels or [],
+        url=f"https://todoist.test/{id}",
+        due=due and SimpleNamespace(date=due, is_recurring=recurring),
+    )
+
+
+def _find(mock_todoist: MagicMock, tasks: list[Any], **inputs: Any) -> FindTasksOutput:
+    """Find among the open tasks that Todoist has."""
+    todoist = mock_todoist.for_user.return_value
+    todoist.get_open_tasks = AsyncMock(return_value=tasks)
+    return asyncio.run(FindTasks().run(_context(), FindTasksInput(**inputs)))
+
+
 @patch("spanreed.apis.todoist_blocks.Todoist", autospec=True)
 def test_find_tasks_finds_the_tasks_with_a_label(mock_todoist: MagicMock) -> None:
-    tasks = [_task("one"), _task("two")]
+    tasks = [_open("1", "one"), _open("2", "two")]
     todoist = mock_todoist.for_user.return_value
     todoist.get_tasks_with_label = AsyncMock(return_value=tasks)
 
     output = asyncio.run(FindTasks().run(_context(), FindTasksInput(label="chores")))
 
     todoist.get_tasks_with_label.assert_awaited_once_with("chores")
-    assert output == FindTasksOutput(tasks=tasks, count=2)
+    assert output.tasks == tasks
+    assert output.count == 2
+    assert [task.content for task in output.found] == ["one", "two"]
+    assert output.text == "one\ntwo"
 
 
 @patch("spanreed.apis.todoist_blocks.Todoist", autospec=True)
@@ -61,7 +91,157 @@ def test_find_tasks_can_find_only_the_overdue_ones(mock_todoist: MagicMock) -> N
     )
 
     todoist.get_overdue_tasks_with_label.assert_awaited_once_with("chores")
-    assert output == FindTasksOutput(tasks=[], count=0)
+    assert output == FindTasksOutput(tasks=[], count=0, found=[], text="")
+
+
+@patch("spanreed.apis.todoist_blocks.Todoist", autospec=True)
+def test_find_tasks_finds_the_overdue_tasks_of_any_label(
+    mock_todoist: MagicMock,
+) -> None:
+    task = _open("1", "Pay the plumber", datetime.date(2026, 12, 1))
+    todoist = mock_todoist.for_user.return_value
+    todoist.get_overdue_tasks = AsyncMock(return_value=[task])
+
+    output = asyncio.run(FindTasks().run(_context(), FindTasksInput(due="overdue")))
+
+    assert output.tasks == [task]
+
+
+@patch("spanreed.apis.todoist_blocks.Todoist", autospec=True)
+def test_find_tasks_finds_what_is_due_in_a_stretch_of_time(
+    mock_todoist: MagicMock,
+) -> None:
+    tz = mock_user_find_by_id(4).tzinfo
+    before = _open("1", "Before", datetime.date(2026, 12, 13))
+    on_the_first_day = _open("2", "Sign the form", datetime.date(2026, 12, 14))
+    at_a_time = _open(
+        "3",
+        "Send money",
+        datetime.datetime(2026, 12, 15, 7, 30, tzinfo=tz),
+        labels=["whatsapp"],
+    )
+    on_the_last_day = _open("4", "Buy a gift", datetime.date(2026, 12, 16))
+    after = _open("5", "After", datetime.date(2026, 12, 17))
+    never = _open("6", "Some day")
+
+    output = _find(
+        mock_todoist,
+        [never, after, on_the_last_day, at_a_time, on_the_first_day, before],
+        start="2026-12-14",
+        end="2026-12-16",
+    )
+
+    mock_todoist.for_user.return_value.get_open_tasks.assert_awaited_once_with("")
+    assert output.tasks == [on_the_first_day, at_a_time, on_the_last_day]
+    assert output.count == 3
+    assert output.found[1] == FoundTask(
+        id="3",
+        content="Send money",
+        description="",
+        due="2026-12-15 07:30",
+        recurring=False,
+        labels=["whatsapp"],
+        link="https://todoist.test/3",
+        label="Send money (2026-12-15 07:30)",
+    )
+    assert output.text == (
+        "Sign the form (2026-12-14)\n"
+        "Send money (2026-12-15 07:30)\n"
+        "Buy a gift (2026-12-16)"
+    )
+
+
+@patch("spanreed.apis.todoist_blocks.Todoist", autospec=True)
+def test_a_stretch_without_an_end_is_the_day_of_the_start(
+    mock_todoist: MagicMock,
+) -> None:
+    tz = mock_user_find_by_id(4).tzinfo
+    that_day = _open("1", "That day", datetime.date(2026, 12, 14))
+    that_evening = _open(
+        "2", "That evening", datetime.datetime(2026, 12, 14, 21, 0, tzinfo=tz)
+    )
+    next_day = _open("3", "Next day", datetime.datetime(2026, 12, 15, 0, 0, tzinfo=tz))
+
+    output = _find(mock_todoist, [next_day, that_evening, that_day], start="2026-12-14")
+
+    assert output.tasks == [that_day, that_evening]
+
+
+@patch("spanreed.apis.todoist_blocks.Todoist", autospec=True)
+def test_a_time_is_read_in_the_timezone_of_the_profile(
+    mock_todoist: MagicMock,
+) -> None:
+    tz = mock_user_find_by_id(4).tzinfo
+    local = datetime.datetime(2026, 12, 14, 9, 0, tzinfo=tz)
+    in_utc = _open("1", "In UTC", local.astimezone(datetime.timezone.utc))
+    floating = _open("2", "Floating", datetime.datetime(2026, 12, 14, 9, 30))
+    later = _open("3", "Later", datetime.datetime(2026, 12, 14, 11, 0))
+
+    output = _find(
+        mock_todoist,
+        [later, floating, in_utc],
+        start="2026-12-14 09:00",
+        end="2026-12-14 10:00",
+    )
+
+    assert [task.due for task in output.found] == [
+        "2026-12-14 09:00",
+        "2026-12-14 09:30",
+    ]
+
+
+@patch("spanreed.apis.todoist_blocks.Todoist", autospec=True)
+def test_find_tasks_finds_by_words_of_the_name_or_the_notes(
+    mock_todoist: MagicMock,
+) -> None:
+    by_name = _open("1", "Sign the school FORM")
+    by_notes = _open("2", "Kindergarten", description="the form, signed, by Friday")
+    neither = _open("3", "Sign the lease")
+
+    output = _find(mock_todoist, [neither, by_notes, by_name], query="form sign")
+
+    assert output.tasks == [by_notes, by_name]
+
+
+@patch("spanreed.apis.todoist_blocks.Todoist", autospec=True)
+def test_a_label_and_a_stretch_hold_together(mock_todoist: MagicMock) -> None:
+    task = _open("1", "Sign the form", datetime.date(2026, 12, 14), recurring=True)
+
+    output = _find(mock_todoist, [task], label="@whatsapp", start="2026-12-14")
+
+    mock_todoist.for_user.return_value.get_open_tasks.assert_awaited_once_with(
+        "whatsapp"
+    )
+    assert output.found[0].recurring is True
+
+
+@patch("spanreed.apis.todoist_blocks.Todoist", autospec=True)
+def test_with_nothing_given_every_open_task_is_found(mock_todoist: MagicMock) -> None:
+    dated = _open("1", "Dated", datetime.date(2026, 12, 14))
+    undated = _open("2", "Undated")
+
+    output = _find(mock_todoist, [undated, dated])
+
+    assert output.tasks == [dated, undated]
+    assert output.text == "Dated (2026-12-14)\nUndated"
+
+
+@pytest.mark.parametrize(
+    "inputs, message",
+    [
+        ({"end": "2026-12-14"}, "An end needs a start"),
+        ({"start": "2026-12-14", "end": "2026-12-13"}, "ends before it starts"),
+        ({"start": "next week"}, "next week"),
+    ],
+)
+@patch("spanreed.apis.todoist_blocks.Todoist", autospec=True)
+def test_a_stretch_that_cannot_be_read_finds_nothing(
+    mock_todoist: MagicMock, inputs: dict[str, str], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        _find(mock_todoist, [], **inputs)
+
+    mock_todoist.for_user.assert_not_called()
 
 
 @patch("spanreed.apis.todoist_blocks.Todoist", autospec=True)
