@@ -23,6 +23,7 @@ import logging
 import secrets
 import time
 import urllib.parse
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -83,6 +84,10 @@ class CalendarEvent:
     location: str = described("Where it is. Empty if the event does not say")
     description: str = described("The notes of the event")
     link: str = described("The address of the event in Google Calendar")
+    guests: list[str] = described(
+        "The email addresses of the guests of the event. Empty if it has none",
+        default_factory=list,
+    )
 
     @property
     def label(self) -> str:
@@ -130,6 +135,11 @@ def event_from(item: dict[str, Any], tz: datetime.tzinfo) -> CalendarEvent:
         location=str(item.get("location", "")),
         description=str(item.get("description", "")),
         link=str(item.get("htmlLink", "")),
+        guests=[
+            str(guest["email"])
+            for guest in item.get("attendees") or []
+            if isinstance(guest, dict) and guest.get("email")
+        ],
     )
 
 
@@ -234,6 +244,7 @@ class GoogleCalendar:
         location: str = "",
         description: str = "",
         calendar: str = "primary",
+        guests: Sequence[str] = (),
     ) -> tuple[CalendarEvent, bool]:
         """Add an event to a calendar, unless it is there.
 
@@ -241,6 +252,11 @@ class GoogleCalendar:
         whole days: its first day and its last. Return the event, and
         whether it was made now: the event with this title at this time is
         made once, however often it is asked for.
+
+        ``guests`` are email addresses. Each is a guest of the event that
+        is made, and Google sends each an invitation. The guests are no
+        part of what makes an event the same one, and an event that is
+        there already keeps the guests it has.
         """
         made_id = event_id(calendar, title, start.isoformat(), end.isoformat())
         body: dict[str, Any] = {"id": made_id, "summary": title}
@@ -255,9 +271,15 @@ class GoogleCalendar:
             body["location"] = location
         if description:
             body["description"] = description
+        how: dict[str, Any] = {"json": body}
+        if guests:
+            body["attendees"] = [{"email": guest} for guest in guests]
+            # Google sends no invitation for an event that is made through
+            # the API unless it is asked to.
+            how["params"] = {"sendUpdates": "all"}
 
         events = f"/calendars/{urllib.parse.quote(calendar, safe='')}/events"
-        status, answer = await self._request("POST", events, json=body)
+        status, answer = await self._request("POST", events, **how)
         made = status == 200
         if status == 409:
             # It is there already, or it was and the user deleted it.

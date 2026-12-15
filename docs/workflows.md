@@ -845,9 +845,10 @@ Google for one thing: to read and to write the events of the user's
 calendars (`calendar.events`).
 
 - `google-calendar.create-event` adds an event: a **Title**, a **Start**,
-  and if wanted an **End**, a **Location**, a **Description** and a
-  **Calendar**. It gives the event back, with its `link` in Google Calendar
-  and a `label` to send: `Dinner at Dana's (2026-12-18 20:00)`.
+  and if wanted an **End**, a **Location**, a **Description**, a
+  **Calendar** and **Guests**. It gives the event back, with its `link` in
+  Google Calendar, a `label` to send: `Dinner at Dana's (2026-12-18 20:00)`,
+  and the `guests` that it has.
 - `google-calendar.find-events` gives the events of a day, or from a
   **Start** to an **End**, the earliest first. **Query** keeps those that
   hold some words. A repeating event is there once for each time it comes up.
@@ -874,6 +875,16 @@ Google Calendar is not added again either.
 **Calendar** is `primary`, the user's main calendar, unless it is the
 calendar ID of another one, from that calendar's settings in Google
 Calendar.
+
+**Guests** are the email addresses of the people to invite: a list, or a
+text with commas between them. Each becomes a guest of the event, and
+Google sends each an invitation by email, from your account. An address
+that is no email address fails the step and is named, before anything goes
+to Google. The guests are no part of what makes an event the same one, so
+another list of guests does not add the event again. **An event that is
+there already keeps the guests it has**: a run for it invites nobody and
+adds nobody, so guests that are added to a workflow reach the events it
+adds from then on. The output `guests` is who the event has.
 
 What the server needs, once:
 

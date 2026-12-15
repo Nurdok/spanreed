@@ -237,6 +237,63 @@ def test_an_event_at_a_time_is_added_with_its_place_and_its_notes(
     assert event.label == "Dinner at Dana's (2026-12-18 18:00)"
 
 
+def test_the_guests_of_an_event_are_invited_by_google_and_come_back(
+    redis: FakeRedis,
+) -> None:
+    _logged_in(redis)
+    start = datetime.datetime(2026, 12, 18, 20, 0, tzinfo=UTC)
+    answer = {
+        **DINNER,
+        "attendees": [
+            {"email": "dana@example.com", "responseStatus": "needsAction"},
+            {"email": "noam@example.org"},
+            {"displayName": "Someone without an address"},
+        ],
+    }
+
+    with _google((200, answer), (200, DINNER)) as google:
+        event, _ = asyncio.run(
+            _calendar().create_event(
+                "Dinner", start, start, guests=["dana@example.com", "noam@example.org"]
+            )
+        )
+        alone, _ = asyncio.run(_calendar().create_event("Dinner", start, start))
+
+    invited, plain = google.asked
+    assert invited[2]["json"]["attendees"] == [
+        {"email": "dana@example.com"},
+        {"email": "noam@example.org"},
+    ]
+    # Without this Google adds the guests and sends them nothing.
+    assert invited[2]["params"] == {"sendUpdates": "all"}
+    assert event.guests == ["dana@example.com", "noam@example.org"]
+    # An event without guests is asked for as before.
+    assert "attendees" not in plain[2]["json"] and "params" not in plain[2]
+    assert alone.guests == []
+    # The guests are no part of what makes an event the same one.
+    assert invited[2]["json"]["id"] == plain[2]["json"]["id"]
+
+
+def test_an_event_that_is_there_already_keeps_the_guests_it_has(
+    redis: FakeRedis,
+) -> None:
+    _logged_in(redis)
+    start = datetime.datetime(2026, 12, 18, 20, 0, tzinfo=UTC)
+    conflict = {"error": {"message": "The requested identifier already exists."}}
+    there = {**DINNER, "attendees": [{"email": "dana@example.com"}]}
+
+    with _google((409, conflict), (200, there)) as google:
+        event, made = asyncio.run(
+            _calendar().create_event(
+                "Dinner", start, start, guests=["noam@example.org"]
+            )
+        )
+
+    # Asked for, and nothing more: no guest is added to what is there.
+    assert [method for method, _, _ in google.asked] == ["POST", "GET"]
+    assert (made, event.guests) == (False, ["dana@example.com"])
+
+
 def test_an_event_of_whole_days_ends_the_day_after_its_last_at_google(
     redis: FakeRedis,
 ) -> None:
