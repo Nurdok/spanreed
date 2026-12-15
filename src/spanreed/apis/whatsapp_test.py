@@ -391,6 +391,146 @@ def test_a_new_chat_waits_with_what_arrived_and_without_its_history(
     assert to_read == []
 
 
+def test_a_reaction_goes_to_a_kept_message_and_what_arrives_meanwhile_is_kept(
+    redis: FakeRedis,
+) -> None:
+    lid = "186955815997495@lid"
+    first = FakeClient(
+        groups=GROUPS,
+        arrives=(message("m1", FAMILY, "Listen to this", sender=lid, at=T),),
+    )
+    second = FakeClient(
+        groups=GROUPS,
+        arrives=(message("m2", FAMILY, "And this", sender=lid, at=T + 60),),
+    )
+    config = UserConfig(chats=["Family"])
+
+    async def scenario() -> tuple[Any, list[str]]:
+        with _with(first):
+            await _whatsapp().sync(config)
+        with _with(second):
+            reacted = await _whatsapp().react(config, " m1 ", "✅")
+        return reacted, [m.id for m in await _whatsapp().messages()]
+
+    reacted, kept = asyncio.run(scenario())
+
+    # In a group, the reaction names who sent the message, without a device.
+    assert second.reactions == [(FAMILY, lid, "m1", "✅")]
+    assert (reacted.chat, reacted.text) == ("Family", "Listen to this")
+    assert second.stopped.is_set()
+    assert kept == ["m1", "m2"]
+
+
+def test_a_reaction_to_a_message_of_a_person_or_of_the_user_names_its_sender(
+    redis: FakeRedis,
+) -> None:
+    me = "972509999999@s.whatsapp.net"
+    client = FakeClient(
+        contacts=CONTACTS,
+        arrives=(
+            message("m1", DANA, "Listen to this", at=T),
+            message("m2", DANA, "I will", sender=me, from_me=True, at=T + 1),
+        ),
+    )
+    config = UserConfig(chats=["Dana Levi"])
+
+    async def scenario() -> None:
+        await _whatsapp().sync(config)
+        await _whatsapp().react(config, "m1", "✅")
+        await _whatsapp().react(config, "m2", "")
+
+    with _with(client):
+        asyncio.run(scenario())
+
+    assert client.reactions == [(DANA, DANA, "m1", "✅"), (DANA, me, "m2", "")]
+
+
+def test_a_reaction_needs_a_kept_message_of_a_chat_that_is_read(
+    redis: FakeRedis,
+) -> None:
+    client = FakeClient(
+        groups=GROUPS,
+        contacts=CONTACTS,
+        arrives=(
+            message("m1", FAMILY, "Listen to this", sender=DANA, at=T),
+            message("m2", NOAM, "Hello", at=T),
+        ),
+    )
+    config = UserConfig(chats=["Family"])
+
+    async def scenario() -> list[str]:
+        await _whatsapp().sync(config)
+        said = []
+        # One that was never kept, and one of a chat that waits to be asked about.
+        for message_id in ("m9", "m2"):
+            with pytest.raises(WhatsAppError) as error:
+                await _whatsapp().react(config, message_id, "✅")
+            said.append(str(error.value))
+        return said
+
+    with _with(client):
+        said = asyncio.run(scenario())
+
+    assert client.connections == 1
+    assert client.reactions == []
+    assert said[0].startswith("No message with the id “m9” is kept.")
+    assert "of the last 14 days" in said[0]
+
+
+def test_a_message_that_was_kept_without_its_sender_cannot_be_reacted_to(
+    redis: FakeRedis,
+) -> None:
+    client = FakeClient(groups=GROUPS)
+    config = UserConfig(chats=["Family"])
+    old = {
+        "id": "m1",
+        "chat_id": FAMILY,
+        "chat": "Family",
+        "is_group": True,
+        "sender": "Dana Levi",
+        "from_me": False,
+        "timestamp": T,
+        "text": "Listen to this",
+    }
+
+    async def scenario() -> None:
+        await redis.hset("whatsapp:messages:user_id=4", mapping={"m1": json.dumps(old)})
+        await redis.hset(
+            "whatsapp:chats:user_id=4",
+            mapping={
+                FAMILY: json.dumps({"id": FAMILY, "name": "Family", "is_group": True})
+            },
+        )
+        await _whatsapp().react(config, "m1", "✅")
+
+    with _with(client), pytest.raises(WhatsAppError, match="kept before"):
+        asyncio.run(scenario())
+
+    assert client.connections == 0
+
+
+def test_a_reaction_that_whatsapp_refuses_or_a_device_that_is_unlinked_fails(
+    redis: FakeRedis,
+) -> None:
+    linked = FakeClient(
+        groups=GROUPS,
+        arrives=(message("m1", FAMILY, "Listen to this", sender=DANA, at=T),),
+    )
+    config = UserConfig(chats=["Family"])
+
+    async def scenario() -> None:
+        with _with(linked):
+            await _whatsapp().sync(config)
+            linked.takes_reactions = False
+            with pytest.raises(WhatsAppError, match="not-authorized"):
+                await _whatsapp().react(config, "m1", "✅")
+        assert linked.stopped.is_set()
+        with _with(FakeClient(linked=False)), pytest.raises(NotPaired):
+            await _whatsapp().react(config, "m1", "✅")
+
+    asyncio.run(scenario())
+
+
 def test_a_group_without_a_name_keeps_the_one_it_had_or_is_not_asked_about(
     redis: FakeRedis,
 ) -> None:
@@ -492,6 +632,7 @@ def test_the_plugin_publishes_the_blocks() -> None:
     assert [block.id for block in plugin.blocks()] == [
         "whatsapp.new-messages",
         "whatsapp.list-chats",
+        "whatsapp.react",
     ]
 
 

@@ -15,6 +15,9 @@ connects, takes what is waiting, and disconnects.
 **Only the chats that the user chose are kept.** A message of any other
 chat is dropped as it arrives, before anything is stored.
 
+The one thing the device sends is a reaction to a kept message, when a
+workflow asks for it: ``react``. It goes out as the user's own.
+
 On disk, in ``SPANREED_DATA_DIR`` (``~/.spanreed`` unless set):
 
 - ``whatsapp/user-{id}.db``   the keys of the linked device (SQLite)
@@ -126,11 +129,25 @@ class ChatMessage:
     # Seconds since 1970.
     timestamp: int
     text: str
+    # The id that WhatsApp gives who sent it, which a reaction to the
+    # message names. Empty for a message that was kept before it was.
+    sender_id: str = ""
 
     def line(self, tz: datetime.tzinfo) -> str:
         """Return the message as a line of a transcript."""
         at = datetime.datetime.fromtimestamp(self.timestamp, tz)
         return f"[{at:%Y-%m-%d %H:%M}] {self.sender}: {self.text}"
+
+    @property
+    def reacted_to_as(self) -> str:
+        """Return the sender that a reaction to the message names, if known.
+
+        A message that a person sent in a chat of the two is theirs. In a
+        group, and for a message of the user, only the kept id says.
+        """
+        if self.sender_id:
+            return self.sender_id
+        return "" if self.is_group or self.from_me else self.chat_id
 
 
 @dataclass
@@ -520,10 +537,25 @@ class Session:
                     from_me=raw.from_me,
                     timestamp=raw.timestamp,
                     text=raw.text,
+                    sender_id=raw.sender_id,
                 )
             )
         self._raws.clear()
         return kept
+
+    async def react(self, message: ChatMessage, emoji: str) -> None:
+        """Put a reaction of the user on a message. No emoji takes it off."""
+        from neonize.utils.jid import build_jid
+
+        try:
+            chat = build_jid(*message.chat_id.split("@", 1))
+            sender = build_jid(*message.reacted_to_as.split("@", 1))
+            reaction = await self._client.build_reaction(
+                chat, sender, message.id, emoji
+            )
+            await self._client.send_message(chat, reaction)
+        except Exception as e:
+            raise WhatsAppError(f"WhatsApp did not take the reaction: {e}") from e
 
 
 def _decode(raw: Any) -> str:
@@ -577,6 +609,41 @@ class WhatsApp:
                     raise NotPaired()
                 await session.drain()
                 return await self.keep_from(session, config)
+
+    async def react(
+        self, config: "UserConfig", message_id: str, emoji: str
+    ) -> ChatMessage:
+        """React to a kept message of a chat that the user reads, as the user.
+
+        Return the message. Connect for it, and keep what the device missed
+        meanwhile, as ``sync`` does: WhatsApp hands that over to any
+        connection, and only once. Raise ``WhatsAppError`` if no such
+        message is kept, and ``NotPaired`` if WhatsApp no longer knows the
+        device.
+        """
+        wanted = message_id.strip()
+        found = [m for m in await self.messages_to_read(config) if m.id == wanted]
+        if not found:
+            raise WhatsAppError(
+                f"No message with the id “{wanted}” is kept. A reaction goes "
+                "to a message of a chat that is read, of the last "
+                f"{KEEP_S // 86400} days."
+            )
+        message = found[0]
+        if not message.reacted_to_as:
+            raise WhatsAppError(
+                "This message was kept before Spanreed could react to "
+                "messages, without what a reaction needs."
+            )
+        async with self.lock:
+            async with self.session() as session:
+                if not session.paired:
+                    await self.set_paired(False)
+                    raise NotPaired()
+                await session.react(message, emoji)
+                await session.drain()
+                await self.keep_from(session, config)
+        return message
 
     async def keep_from(self, session: Session, config: "UserConfig") -> int:
         """Keep what a connection got, and the names of its chats.

@@ -5,7 +5,7 @@ trigger here connects at an interval, takes what the device missed, and
 fires once for each chat that has new messages, with all of them: what a
 chat says is spread over messages, so a step that reads it wants them
 together. An action lists the chats that the device has seen, to choose
-from.
+from, and another reacts to a message.
 """
 
 from __future__ import annotations
@@ -72,6 +72,7 @@ class Message:
     time: str = described("When it was sent: 2026-12-12 18:03")
     text: str = described("What it says")
     from_me: bool = described("Whether you sent it")
+    id: str = described("The id that WhatsApp gives the message, to react to it by")
 
 
 @dataclass
@@ -85,6 +86,10 @@ class ChatMessages:
     text: str = described(
         "The new messages as text, a line each: [2026-12-12 18:03] Dana: "
         "Dinner on Friday?",
+    )
+    text_with_ids: str = described(
+        "The new messages as text, each after its id: 3EB0C1 | [2026-12-12 "
+        "18:03] Dana: Dinner on Friday?",
     )
     earlier: str = described(
         "The messages just before the new ones, as text: what the new ones "
@@ -167,10 +172,12 @@ def chat_events(
                         ),
                         text=m.text,
                         from_me=m.from_me,
+                        id=m.id,
                     )
                     for m in new
                 ],
                 text="\n".join(m.line(tz) for m in new),
+                text_with_ids="\n".join(f"{m.id} | {m.line(tz)}" for m in new),
                 earlier="\n".join(m.line(tz) for m in earlier[-EARLIER_MESSAGES:]),
                 now=now.astimezone(tz).strftime("%A %Y-%m-%d %H:%M"),
                 chat_id=new[0].chat_id,
@@ -290,6 +297,50 @@ class ListChats(Action[NoInput, ListChatsOutput]):
         )
 
 
+@dataclass
+class ReactInput:
+    """Which message to react to, and with what."""
+
+    message: str = field(
+        metadata={
+            HELP_KEY: "The id of the message, as the trigger gives it: of a "
+            "chat that the plugin reads"
+        }
+    )
+    emoji: str = field(
+        default="✅",
+        metadata={HELP_KEY: "The reaction. Empty takes your reaction off"},
+    )
+
+
+@dataclass
+class ReactOutput:
+    """The message that was reacted to."""
+
+    chat: str = described("The name of the group or of the person")
+    sender: str = described("Who sent the message: a name, or “Me”")
+    text: str = described("What the message says")
+
+
+class React(Action[ReactInput, ReactOutput]):
+    """React to a message with an emoji, as yourself.
+
+    The others in the chat see the reaction as yours. Reacting again with
+    the same emoji changes nothing. The device connects for it.
+    """
+
+    id = "whatsapp.react"
+    title = "React to a message"
+
+    async def run(self, ctx: StepContext, inputs: ReactInput) -> ReactOutput:
+        """Put the reaction on the message."""
+        config = await WhatsAppPlugin.get_config(ctx.user)
+        message = await WhatsApp(ctx.user).react(
+            config, inputs.message, inputs.emoji.strip()
+        )
+        return ReactOutput(chat=message.chat, sender=message.sender, text=message.text)
+
+
 def whatsapp_blocks() -> list[Block]:
     """Return the blocks that the WhatsApp plugin publishes."""
-    return [NewMessages(), ListChats()]
+    return [NewMessages(), ListChats(), React()]

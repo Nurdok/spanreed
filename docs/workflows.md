@@ -313,6 +313,7 @@ A step cannot have an id that templates read as something else: `if`, `not`,
 | `youtube-music.list-playlists` List playlists | action | YouTube Music |
 | `whatsapp.new-messages` New messages in a chat | trigger | WhatsApp |
 | `whatsapp.list-chats` List chats | action | WhatsApp |
+| `whatsapp.react` React to a message | action | WhatsApp |
 | `timekiller.journal` Journaling prompt | ask | Timekiller |
 | `timekiller.reading-check-in` Reading check-in | ask | Timekiller |
 | `timekiller.process-scan` Process a scan | ask | Timekiller |
@@ -878,7 +879,8 @@ The recipe **WhatsApp → playlist** listens to WhatsApp groups for songs
 that people suggest. For each group with new messages, Ask Claude finds the
 suggestions, as links or by name; `find-song` looks each one up, and
 `add-to-playlist` adds what was found, with a message that says which song,
-from whom and in which group. A song that is not found is said too, and
+from whom and in which group, and `whatsapp.react` puts a ✅ on the message
+that suggested it. A song that is not found is said too, and
 does not stop the others; one that is in the playlist already is passed
 over quietly. After adding the recipe, name the groups in **Chats** on the
 trigger and the playlist in the step "Add a song to a playlist": it comes
@@ -958,7 +960,7 @@ messages:
 - `now` is the day and the time of the poll with the day of the week, so
   that "on Friday" can be worked out.
 - `messages` is the new ones as a list, each with its `sender`, `time`,
-  `text` and `from_me`.
+  `text`, `from_me` and `id`.
 - **Chats** on the trigger narrows a workflow to some of the chats that the
   plugin reads. Empty is all of them.
 - The first poll of a workflow looks back a day. By hand, the workflow
@@ -966,6 +968,16 @@ messages:
 
 `whatsapp.list-chats` gives the names of the groups and of the people that
 the device has seen, without connecting.
+
+`whatsapp.react` puts an emoji on a message as a reaction, ✅ unless told
+otherwise. It is the one thing that Spanreed sends on WhatsApp, and the
+others in the chat see it as yours. **Message** is the id of the message:
+each of the trigger's `messages` has an `id`, and `text_with_ids` is the
+new messages as text with the id before each, for a step such as Ask
+Claude that has to say which message it means. The message must be one
+that is kept: of a chat that the plugin reads, from the last 14 days. An
+empty emoji takes the reaction off. The device connects for each reaction,
+and keeps what it missed, as a poll does.
 
 The recipe **WhatsApp → calendar events** puts these together: for each
 chat with new messages, Ask Claude finds the events that the chat settles
