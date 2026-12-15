@@ -130,6 +130,7 @@ def chat_events(
     cursor: str | None,
     tz: datetime.tzinfo,
     now: datetime.datetime,
+    done: dict[str, set[str]] | None = None,
 ) -> tuple[list[ChatMessages], str | None]:
     """Return an event for each chat with messages after a cursor, and the next one.
 
@@ -137,8 +138,15 @@ def chat_events(
     messages of a chat that the user said to read only now waited from
     before, and are older than what other chats were given. A mark names
     the messages of its second, so that another one of it is still new.
+
+    ``done`` holds, for a chat, the ids of messages that a run worked up
+    to. The cursor only moves when every run of a poll worked, so it can
+    stand before such a message: while the run for another chat fails, or
+    after a run by hand. The messages of a chat up to the last of them are
+    not new, whatever the cursor says.
     """
     start, marks = _after(cursor)
+    done = done or {}
     by_chat: dict[str, list[ChatMessage]] = {}
     for message in messages:
         by_chat.setdefault(message.chat_id, []).append(message)
@@ -147,10 +155,15 @@ def chat_events(
     moved = False
     for chat_id, chat in by_chat.items():
         at, had = marks.get(chat_id, start)
+        worked_to = max(
+            (i for i, m in enumerate(chat) if m.id in done.get(chat_id, ())),
+            default=-1,
+        )
         new = [
             m
-            for m in chat
-            if m.timestamp > at or (m.timestamp == at and m.id not in had)
+            for i, m in enumerate(chat)
+            if i > worked_to
+            and (m.timestamp > at or (m.timestamp == at and m.id not in had))
         ]
         if not new:
             continue
@@ -199,6 +212,16 @@ def chat_events(
     )
 
 
+def _worked_to(seen: dict[str, str]) -> dict[str, set[str]]:
+    """Return the messages that runs worked up to, by chat, from the keys kept."""
+    done: dict[str, set[str]] = {}
+    for key in seen:
+        chat_id, colon, last_id = key.rpartition(":")
+        if colon:
+            done.setdefault(chat_id, set()).add(last_id)
+    return done
+
+
 class NewMessages(PollTrigger[ChatFilter, ChatMessages]):
     """Fire for each chat that has new messages, with all of them.
 
@@ -209,6 +232,9 @@ class NewMessages(PollTrigger[ChatFilter, ChatMessages]):
     id = "whatsapp.new-messages"
     title = "New messages in a chat"
     Manual = NoQuestion
+    # A question about the messages of a chat that the user left for
+    # another conversation is asked again: the messages are not done.
+    again_if_taken_over = True
 
     async def poll(
         self, ctx: TriggerContext, params: ChatFilter, cursor: str | None
@@ -239,6 +265,7 @@ class NewMessages(PollTrigger[ChatFilter, ChatMessages]):
             cursor,
             ctx.user.tzinfo,
             datetime.datetime.fromtimestamp(time.time(), datetime.timezone.utc),
+            _worked_to(await self._seen(ctx)),
         )
         return Poll(events=events, cursor=next_cursor)
 

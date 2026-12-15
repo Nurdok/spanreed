@@ -263,6 +263,43 @@ def test_a_chat_fires_again_when_it_has_more_messages() -> None:
     assert trigger.key(second.events[0]) == f"{FAMILY}:m3"
 
 
+def test_a_chat_that_a_run_worked_for_is_not_read_again_while_the_cursor_waits() -> (
+    None
+):
+    # The run for Family worked up to m3 and the one for Dana did not, so
+    # the cursor stayed where it was. Then Family got another message.
+    more = _message("m5", "Me too", T + 120, sender="Noam")
+    done = {FAMILY: {"m3"}}
+
+    events, _ = chat_events(
+        FAMILY_CHAT + [more] + DANA_CHAT, _cursor(T - 3600), UTC, NOW, done
+    )
+
+    dana, family = sorted(events, key=lambda event: event.chat)
+    assert [m.text for m in dana.messages] == ["Bring wine"]
+    assert [m.text for m in family.messages] == ["Me too"]
+    # What was read before is there to understand the new message by.
+    assert "Yes, at ours" in family.earlier
+
+
+def test_a_chat_with_nothing_after_what_a_run_worked_for_is_no_event() -> None:
+    done = {FAMILY: {"m2", "m3"}, "another chat": {"m9"}}
+
+    assert chat_events(FAMILY_CHAT, _cursor(T - 3600), UTC, NOW, done) == ([], None)
+
+
+def test_a_poll_leaves_out_what_the_workflow_ran_for() -> None:
+    state = _State()
+    state.kept["seen"] = json.dumps({f"{FAMILY}:m2": ""})
+
+    (found, _, _) = _poll(FAMILY_CHAT + DANA_CHAT, state=state)
+
+    assert {event.chat: [m.id for m in event.messages] for event in found.events} == {
+        "Family": ["m3"],
+        "Dana Levi": ["m4"],
+    }
+
+
 def test_a_device_that_was_unlinked_is_said_once_and_finds_nothing() -> None:
     state = _State()
     unlinked = AsyncMock(side_effect=NotPaired())

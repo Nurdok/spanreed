@@ -323,6 +323,8 @@ def outcome(trace: dict[str, Any]) -> str:
     if status == FINISHED:
         return "finished."
     if status == CANCELLED:
+        if trace.get("cut_short"):
+            return "was cut short by a restart, and started over."
         return "was cancelled."
     if status == STOPPED:
         return f"stopped at {_where(trace)}."
@@ -718,7 +720,7 @@ class WorkflowEngine:
                 self._failing[workflow.id] = _monotonic()
                 return False
             del self._failing[workflow.id]
-            return True
+            return not self._is_to_run_again(workflow, trace)
 
         delay = self.RETRY_INITIAL_S
         for attempt in range(1, self.MAX_ATTEMPTS + 1):
@@ -728,12 +730,31 @@ class WorkflowEngine:
                 workflow, user, event, manual=False, attempt=attempt
             )
             if trace["status"] != FAILED:
-                return True
+                return not self._is_to_run_again(workflow, trace)
             if attempt < self.MAX_ATTEMPTS:
                 await _sleep(delay)
                 delay = min(delay * 2, self.RETRY_MAX_S)
         await self._tell_about_failure(workflow, user, trace)
         return False
+
+    def _is_to_run_again(self, workflow: Workflow, trace: dict[str, Any]) -> bool:
+        """Return whether a run that did not fail still left its event undone.
+
+        That is a run that another conversation took the user's turn to
+        talk from, for a trigger that gives such an event again. The run
+        is not tried again now: the user is busy with something else. The
+        trigger is told that the run did not work, so it gives the event
+        again when it next looks.
+        """
+        if not trace.get("taken_over"):
+            return False
+        if not self._trigger_of(workflow).again_if_taken_over:
+            return False
+        self._logger.info(
+            f"Workflow {workflow.id}, run {trace['id']}: another conversation"
+            " took over, so its event is given again."
+        )
+        return True
 
     async def _tell_about_failure(
         self, workflow: Workflow, user: User, trace: dict[str, Any]
@@ -866,9 +887,12 @@ class WorkflowEngine:
                     raise
                 trace["status"] = STOPPED
                 trace["conversation_over"] = True
+                trace["taken_over"] = True
             finally:
                 if trace["steps"] and trace["steps"][-1].get("conversation_over"):
                     trace["conversation_over"] = True
+                if trace["steps"] and trace["steps"][-1].get("reason") == TOOK_OVER:
+                    trace["taken_over"] = True
                 trace["finished_at"] = _now()
                 if ctx.interaction.talked:
                     trace["talked"] = True
@@ -923,7 +947,39 @@ class WorkflowEngine:
                 found = {**place, "id": run_id}
             else:
                 await self._store.drop_place(workflow.id, run_id)
+                await self._keep_cut_short(workflow, run_id, place)
         return found
+
+    async def _keep_cut_short(
+        self, workflow: Workflow, run_id: str, place: dict[str, Any]
+    ) -> None:
+        """Keep a trace of a run that a restart cut short and that will not go on.
+
+        Its trigger gave another event than the one it ran for, more
+        messages of a chat for example, or its workflow changed. The run
+        for the event of now starts at the first step, and without this
+        the history would not show that there ever was another.
+        """
+        steps = place.get("steps")
+        event = place.get("event") if place.get("event_is_plain") else {}
+        await self._keep(
+            workflow,
+            {
+                "id": run_id,
+                "workflow_id": workflow.id,
+                "started_at": str(place.get("started_at") or _now()),
+                "finished_at": _now(),
+                "manual": False,
+                "attempt": 1,
+                "trigger": {
+                    "block": workflow.trigger.block,
+                    "outputs": event if isinstance(event, dict) else {},
+                },
+                "steps": steps if isinstance(steps, list) else [],
+                "status": CANCELLED,
+                "cut_short": True,
+            },
+        )
 
     def _same_event(
         self, workflow: Workflow, place: dict[str, Any], event: Any
@@ -1029,7 +1085,8 @@ class WorkflowEngine:
                 self._trigger_context(workflow, user),
                 from_data(trigger.Params, workflow.trigger.params),
                 again.event,
-                worked=trace["status"] != FAILED,
+                worked=trace["status"] != FAILED
+                and not self._is_to_run_again(workflow, trace),
             )
             if trace.get("talked") and trace["status"] != FAILED:
                 return
@@ -1523,7 +1580,11 @@ class WorkflowEngine:
             trace = await self._run(workflow, user, event, manual=True, attempt=1)
             traces.append(trace)
             await trigger.manual_run_done(
-                trigger_ctx, params, event, worked=trace["status"] != FAILED
+                trigger_ctx,
+                params,
+                event,
+                worked=trace["status"] != FAILED
+                and not self._is_to_run_again(workflow, trace),
             )
         if (
             len(traces) == 1
