@@ -1,7 +1,7 @@
 {
   "id": "whatsapp-song-suggestions",
   "name": "WhatsApp → playlist",
-  "description": "Every 4 hours, reads the new messages of the WhatsApp groups you name, has Claude find the songs that people suggest, as links or by name, and adds them to a YouTube Music playlist. Name the groups in the trigger and the playlist in the step “Add a song to a playlist”.",
+  "description": "Every 4 hours, reads the new messages of the WhatsApp groups you name, has Claude find the songs that people suggest, as links or by name, and adds them to a YouTube Music playlist. Each message whose song was added gets a ✅ reaction from you. Name the groups in the trigger and the playlist in the step “Add a song to a playlist”.",
   "requires": ["whatsapp", "claude", "youtube-music"],
   "trigger": {
     "block": "whatsapp.new-messages",
@@ -12,8 +12,8 @@
       "id": "read",
       "block": "claude.ask",
       "inputs": {
-        "instructions": "You read the messages of a WhatsApp group and find the songs that people suggest to each other to listen to. A suggestion is a link to a song in YouTube or YouTube Music, or a song that is named, with or without its artist: “you have to hear Windowlicker by Aphex Twin”. A song that is only talked about, without anyone putting it forward to listen to, is not one, and neither is a link to something that is not a song, such as a playlist, an album, a channel or an article. For a link, give the whole link exactly as it is written, with everything after the “?”. For a name, give the artist and the title in words, as one would search for them, using the earlier messages if the artist is only clear from them. Report only what the new messages suggest, each song once. If there are none, give an empty list.",
-        "prompt": "The group is “{{ trigger.chat }}”.\n\nEarlier messages, for context:\n{{ trigger.earlier or '(none)' }}\n\nNew messages:\n{{ trigger.text }}",
+        "instructions": "You read the messages of a WhatsApp group and find the songs that people suggest to each other to listen to. A suggestion is a link to a song in YouTube or YouTube Music, or a song that is named, with or without its artist: “you have to hear Windowlicker by Aphex Twin”. A song that is only talked about, without anyone putting it forward to listen to, is not one, and neither is a link to something that is not a song, such as a playlist, an album, a channel or an article. For a link, give the whole link exactly as it is written, with everything after the “?”. For a name, give the artist and the title in words, as one would search for them, using the earlier messages if the artist is only clear from them. Each new message is written after its id and a “|”: with each song, give the id of the message that suggests it, exactly as written. Report only what the new messages suggest, each song once. If there are none, give an empty list.",
+        "prompt": "The group is “{{ trigger.chat }}”.\n\nEarlier messages, for context:\n{{ trigger.earlier or '(none)' }}\n\nNew messages:\n{{ trigger.text_with_ids }}",
         "schema": {
           "type": "object",
           "properties": {
@@ -30,9 +30,13 @@
                   "by": {
                     "type": "string",
                     "description": "Who suggested it, as the message names them"
+                  },
+                  "message": {
+                    "type": "string",
+                    "description": "The id of the message that suggests it, as written before the “|”"
                   }
                 },
-                "required": ["song", "by"],
+                "required": ["song", "by", "message"],
                 "additionalProperties": false
               }
             }
@@ -76,6 +80,11 @@
                   "inputs": {
                     "message": "Added to {{ add.playlist }}: {{ add.label }}, from {{ each.item.by }} in {{ trigger.chat }}\n{{ add.link }}"
                   }
+                },
+                {
+                  "id": "react",
+                  "block": "whatsapp.react",
+                  "inputs": {"message": "{{ each.item.message }}", "emoji": "✅"}
                 }
               ]
             }

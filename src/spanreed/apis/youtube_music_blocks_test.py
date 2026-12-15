@@ -355,6 +355,9 @@ def _suggestions(
     claude.ask = AsyncMock(
         return_value=Answer(data={"songs": read}, model="claude-opus-5-5")
     )
+    react = AsyncMock(
+        return_value=_said_in_music("m1", "Dana Levi", f"listen to this {LINK}", T)
+    )
 
     async def song(video_id: str) -> Song:
         return SONG
@@ -369,6 +372,7 @@ def _suggestions(
         "song": AsyncMock(side_effect=song),
         "find_songs": AsyncMock(side_effect=find_songs),
         "add": AsyncMock(return_value=added),
+        "react": react,
     }
     messages = [
         _said_in_music("m1", "Dana Levi", f"listen to this {LINK}", T),
@@ -392,13 +396,15 @@ def _suggestions(
         messages=AsyncMock(return_value=messages),
         forget_ignored=AsyncMock(),
         known_chats=AsyncMock(return_value=[]),
+        react=react,
     ), patch("spanreed.apis.whatsapp_blocks.start_asking", new=MagicMock()), patch(
         "spanreed.apis.whatsapp_blocks.WhatsAppPlugin.get_config",
         new=AsyncMock(return_value=UserConfig(chats=["Music"])),
     ), patch(
         "spanreed.apis.whatsapp_blocks.time.time", return_value=float(T + 600)
     ), patch.multiple(
-        "spanreed.apis.youtube_music_blocks.YouTubeMusic", **music
+        "spanreed.apis.youtube_music_blocks.YouTubeMusic",
+        **{name: mock for name, mock in music.items() if name != "react"},
     ), patch(
         "spanreed.apis.claude_blocks.ClaudeApi.for_user", AsyncMock(return_value=claude)
     ), patch.object(
@@ -420,8 +426,8 @@ def test_the_group_recipe_adds_what_is_suggested_and_says_what_it_did_not_find(
     claude, music, run = _suggestions(
         mock_bot,
         [
-            {"song": LINK, "by": "Dana Levi"},
-            {"song": "Nobody Zzzz", "by": "Noam"},
+            {"song": LINK, "by": "Dana Levi", "message": "m1"},
+            {"song": "Nobody Zzzz", "by": "Noam", "message": "m2"},
         ],
         found={},
     )
@@ -430,7 +436,7 @@ def test_the_group_recipe_adds_what_is_suggested_and_says_what_it_did_not_find(
     # Claude gets the new messages of the group.
     prompt = claude.ask.await_args_list[0].args[0]
     assert "The group is “Music”." in prompt
-    assert f"Dana Levi: listen to this {LINK}" in prompt
+    assert f"m1 | [2026-12-12 18:00] Dana Levi: listen to this {LINK}" in prompt
     # The song of the link is added, by its own link, to the playlist.
     music["playlist"].assert_awaited_once_with("WhatsApp suggestions")
     music["add"].assert_awaited_once()
@@ -442,13 +448,15 @@ def test_the_group_recipe_adds_what_is_suggested_and_says_what_it_did_not_find(
         # A song that is not found does not stop the others.
         "Noam suggested “Nobody Zzzz” in Music, but YouTube found no song for it.",
     ]
+    # Only the message whose song was added gets the reaction.
+    assert [call.args[1:] for call in music["react"].await_args_list] == [("m1", "✅")]
 
 
 @patch_user_interaction("spanreed.workflows.engine")
 def test_the_group_recipe_adds_a_song_that_is_named(mock_bot: AsyncMock) -> None:
     _, music, run = _suggestions(
         mock_bot,
-        [{"song": "Queen Bohemian Rhapsody", "by": "Noam"}],
+        [{"song": "Queen Bohemian Rhapsody", "by": "Noam", "message": "m2"}],
         found={"Queen Bohemian Rhapsody": SONG},
     )
 
@@ -464,11 +472,15 @@ def test_the_group_recipe_is_quiet_about_a_song_that_was_in_the_playlist(
     mock_bot: AsyncMock,
 ) -> None:
     _, music, run = _suggestions(
-        mock_bot, [{"song": LINK, "by": "Dana Levi"}], found={}, added=False
+        mock_bot,
+        [{"song": LINK, "by": "Dana Levi", "message": "m1"}],
+        found={},
+        added=False,
     )
 
     assert run["status"] == "finished"
     music["add"].assert_awaited_once()
+    music["react"].assert_not_awaited()
     # A run by hand that said nothing ends by saying that it finished.
     said = [call.args[0] for call in mock_bot.send_message.await_args_list]
     assert said == ["WhatsApp → playlist: finished."]

@@ -17,6 +17,8 @@ from spanreed.apis.whatsapp_blocks import (
     ChatFilter,
     ListChats,
     NewMessages,
+    React,
+    ReactInput,
     chat_events,
     whatsapp_blocks,
 )
@@ -143,6 +145,7 @@ def test_the_blocks_are_well_formed() -> None:
     assert [block.id for block in registry.all()] == [
         "whatsapp.new-messages",
         "whatsapp.list-chats",
+        "whatsapp.react",
     ]
     assert (ChatFilter().every, ChatFilter().unit) == (4, "hours")
 
@@ -163,6 +166,12 @@ def test_each_chat_with_new_messages_is_an_event_with_all_of_them() -> None:
         ("Dana Levi", "2026-12-12 18:00", False),
         ("Me", "2026-12-12 18:01", True),
     ]
+    # Each message comes with its id, for a step that reacts to one.
+    assert [m.id for m in family.messages] == ["m2", "m3"]
+    assert family.text_with_ids == (
+        "m2 | [2026-12-12 18:00] Dana Levi: Dinner on Friday at 8?\n"
+        "m3 | [2026-12-12 18:01] Me: Yes, at ours"
+    )
     assert (family.chat_id, family.last_id) == (FAMILY, "m3")
     assert (dana.chat, dana.is_group, dana.count, dana.earlier) == (
         "Dana Levi",
@@ -293,6 +302,33 @@ def test_the_chats_that_the_device_saw_are_listed_without_connecting() -> None:
         ["Family", "Work"],
         ["Dana Levi"],
         3,
+    )
+
+
+def test_reacting_puts_the_emoji_on_the_message_as_the_user() -> None:
+    ctx = StepContext(
+        user=mock_user_find_by_id(4),
+        workflow_id="wf_1",
+        run=RunInfo(id="run_1", manual=True),
+    )
+    config = UserConfig(chats=["Family"])
+    react = AsyncMock(return_value=FAMILY_CHAT[1])
+
+    with patch("spanreed.apis.whatsapp_blocks.WhatsApp.react", new=react), patch(
+        "spanreed.apis.whatsapp_blocks.WhatsAppPlugin.get_config",
+        new=AsyncMock(return_value=config),
+    ):
+        output = asyncio.run(React().run(ctx, ReactInput(message="m2")))
+        asyncio.run(React().run(ctx, ReactInput(message="m2", emoji=" 👍 ")))
+
+    assert [call.args for call in react.await_args_list] == [
+        (config, "m2", "✅"),
+        (config, "m2", "👍"),
+    ]
+    assert (output.chat, output.sender, output.text) == (
+        "Family",
+        "Dana Levi",
+        "Dinner on Friday at 8?",
     )
 
 

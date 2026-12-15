@@ -123,6 +123,9 @@ class FakeClient:
         self.connections = 0
         # How many connections there were when a pairing code was asked for.
         self.paired_on: list[int] = []
+        # The reactions that were sent: chat, sender, message id, emoji.
+        self.reactions: list[tuple[str, str, str, str]] = []
+        self.takes_reactions = True
 
     def __call__(self, path: str) -> "FakeClient":
         self.path = path
@@ -178,6 +181,22 @@ class FakeClient:
             group.GroupName.Name = name
             found.append(group)
         return found
+
+    async def build_reaction(
+        self, chat: JID, sender: JID, message_id: str, reaction: str
+    ) -> tuple[str, str, str, str]:
+        return (
+            f"{chat.User}@{chat.Server}",
+            f"{sender.User}@{sender.Server}",
+            message_id,
+            reaction,
+        )
+
+    async def send_message(self, to: JID, message: Any) -> None:
+        if not self.takes_reactions:
+            raise RuntimeError("not-authorized")
+        assert message[0] == f"{to.User}@{to.Server}"
+        self.reactions.append(message)
 
     async def get_pn_from_lid(self, who: JID) -> JID:
         return jid(self.phones[f"{who.User}@{who.Server}"])
