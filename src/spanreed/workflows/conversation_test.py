@@ -16,6 +16,7 @@ from spanreed.workflows.builtin import ForEach, If
 from spanreed.workflows.engine import TOOK_OVER, WorkflowEngine
 from spanreed.workflows.model import Step, Workflow
 from spanreed.workflows.testing import (
+    Polled,
     Record,
     drain,
     fake_storage,
@@ -226,6 +227,84 @@ def test_a_run_that_loses_the_turn_ends_without_failing(
     assert record.texts == ["Emma"]
     # Not a failure: it is not tried again, and nobody is told.
     sleep.assert_not_awaited()
+    engine_bot.notify.assert_not_awaited()
+
+
+class PolledAgain(Polled):
+    """A trigger that polls, and gives again what a conversation was left for."""
+
+    id = "fake.polled-again"
+    again_if_taken_over = True
+
+
+def _loses_the_turn(
+    trigger: Polled, bot: AsyncMock
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Run a workflow that asks, for a thing that two polls find.
+
+    The first question gives way to another conversation. Return the runs,
+    and what the answers were noted as.
+    """
+    workflow = workflow_of(
+        _ask("book", "Which book?", priority="low"),
+        Step(id="note", block="fake.record", inputs={"text": "{{ book.answer }}"}),
+        trigger=trigger.id,
+    )
+    record = Record()
+
+    async def scenario() -> list[dict[str, Any]]:
+        first = Waiting()
+        bot.request_user_input.side_effect = first.ask
+        engine = WorkflowEngine(registry_of(AskText(), record, trigger))
+        await engine.save(workflow)
+        await _soon(first.asked)
+
+        second = Waiting()
+        bot.request_user_input.side_effect = second.ask
+        async with turns.user_interaction(USER_ID):
+            pass
+
+        if trigger.again_if_taken_over:
+            # The next poll finds the thing again, and the question is back.
+            await _soon(second.asked)
+            second.answer("Emma")
+        async with asyncio.timeout(3):
+            while not trigger.waiting:
+                await asyncio.sleep(0)
+        await engine.stop()
+        return await _runs(engine, workflow)
+
+    with fake_storage(), _sleeps(), patch(
+        "spanreed.workflows.blocks._sleep", new=AsyncMock()
+    ):
+        return asyncio.run(scenario()), record.texts
+
+
+@patch_user_interaction("spanreed.workflows.engine")
+@patch_user_interaction("spanreed.workflows.blocks")
+def test_what_a_run_lost_the_turn_for_counts_as_done(
+    bot: AsyncMock, engine_bot: AsyncMock
+) -> None:
+    runs, noted = _loses_the_turn(Polled(["a"], ["a"], waits=True), bot)
+
+    (lost,) = runs
+    assert (lost["status"], lost["taken_over"]) == ("stopped", True)
+    assert noted == []
+
+
+@patch_user_interaction("spanreed.workflows.engine")
+@patch_user_interaction("spanreed.workflows.blocks")
+def test_a_trigger_can_give_again_what_a_run_lost_the_turn_for(
+    bot: AsyncMock, engine_bot: AsyncMock
+) -> None:
+    runs, noted = _loses_the_turn(PolledAgain(["a"], ["a"], ["a"], waits=True), bot)
+
+    lost, answered = runs
+    assert (lost["status"], lost["taken_over"]) == ("stopped", True)
+    assert answered["status"] == "finished"
+    # Once it was answered it is done: the third poll starts no run.
+    assert noted == ["Emma"]
+    # Not a failure: nobody is told.
     engine_bot.notify.assert_not_awaited()
 
 

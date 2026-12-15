@@ -903,6 +903,10 @@ class Trigger(Block, Generic[ParamsT, EventT]):
     Params: ClassVar[type[Any]]
     Event: ClassVar[type[Any]]
     Manual: ClassVar[type[Any] | None] = None
+    # Whether an event is given again when the run for it ended because
+    # another conversation took the user's turn to talk. Without this the
+    # event counts as done, and what the run did not get to is dropped.
+    again_if_taken_over: ClassVar[bool] = False
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         """Take ``Params`` and ``Event`` from the type arguments."""

@@ -13,7 +13,7 @@ from spanreed.workflows.asking import asking_blocks
 from spanreed.workflows.blocks import Action, NoInput, StepContext
 from spanreed.workflows.builtin import RandomSchedule, Schedule, Tick, builtin_blocks
 from spanreed.workflows.calling import calling_blocks
-from spanreed.workflows.engine import CANCELLED, WorkflowEngine, digest
+from spanreed.workflows.engine import CANCELLED, WorkflowEngine, digest, outcome
 from spanreed.workflows.model import Step, Workflow
 from spanreed.workflows.testing import (
     Asking,
@@ -336,9 +336,16 @@ def test_a_run_for_another_event_does_not_go_on_from_the_place(
         await world.until(lambda: not world.redis.hashes.get(PLACES))
 
         assert world.record.texts[1:] == ["tuesday one", "tuesday one, two, three (16)"]
-        (run,) = await world.runs(workflow)
-        assert run["id"] != old_id
-        assert "picked_up" not in run
+        runs = {run["id"]: run for run in await world.runs(workflow)}
+        # The history shows the run that will not go on, with the step it
+        # got through, and the run that started over.
+        cut = runs.pop(old_id)
+        assert (cut["status"], cut["cut_short"]) == (CANCELLED, True)
+        assert outcome(cut) == "was cut short by a restart, and started over."
+        assert [step["id"] for step in cut["steps"]] == ["one"]
+        assert cut["trigger"]["outputs"] == {"value": "monday"}
+        (run,) = runs.values()
+        assert (run["status"], "picked_up" in run) == ("finished", False)
 
     _run(scenario)
 
@@ -361,8 +368,9 @@ def test_a_workflow_that_changed_does_not_go_on_from_the_place(
         await world.until(lambda: not world.redis.hashes.get(PLACES))
 
         assert world.record.texts[1:] == ["monday one", "another third step"]
-        (run,) = await world.runs(workflow)
-        assert "picked_up" not in run
+        statuses = sorted(run["status"] for run in await world.runs(workflow))
+        assert statuses == [CANCELLED, "finished"]
+        assert all("picked_up" not in run for run in await world.runs(workflow))
 
     _run(scenario)
 

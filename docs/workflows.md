@@ -1054,6 +1054,28 @@ messages:
 - The first poll of a workflow looks back a day. By hand, the workflow
   connects now and runs for what is new.
 
+**No message is dropped, and each workflow reads for itself.** The device
+keeps the messages of the chats that are read for 14 days, for every
+workflow together. Each workflow keeps how far it got in each chat, and
+moves on in a chat only when its run for that chat is over:
+
+- A run that fails is tried again, and the next poll gives its messages
+  again until a run works.
+- A run that a restart cut short goes on, or starts over with what the
+  chat has by then (see [A run goes on after a restart](#a-run-goes-on-after-a-restart)).
+  The poll that was cut short is made again as soon as Spanreed is back.
+- A run whose question you left for another conversation does not count:
+  the next poll gives its messages again, and the question comes back.
+  Answering it, with yes or with "Skip", is what ends it.
+- While one chat waits like this, the others go on. What a run worked for
+  in a chat is not read again, also if another chat holds the poll up.
+- A workflow that was off, or Spanreed down, for more than 14 days misses
+  what the device no longer keeps.
+
+So a step may run twice for the same messages: after a restart in the
+middle of a run, and after a question that was left. A step that adds
+something should be one that adds it once, as "Create event" does.
+
 `whatsapp.list-chats` gives the names of the groups and of the people that
 the device has seen, without connecting.
 
@@ -1287,6 +1309,11 @@ what the workflow ran for, and leaves those events out:
 - A poll can return a `cursor` for a service that can be asked for what is
   new since a point. It is kept, and handed to the next poll, once every run
   of the poll worked.
+- A run that ended because another conversation took the user's turn to
+  talk did not fail, and its event counts as done. A trigger that sets
+  `again_if_taken_over` gets such an event again at its next poll instead:
+  for events that must not be dropped, as the messages of a chat. The run
+  is not tried again before that, and nobody is told of a failure.
 - The first poll of a new workflow is at once. After a restart the next poll
   waits for the rest of the interval, as a schedule does.
 - The trigger remembers its last 1000 keys (`remembers`).
@@ -1469,7 +1496,10 @@ A question that waited for its answer is asked again.
   workflow": it starts over with that step.
 
 The history shows such a run once, with "went on after a restart" next to
-how it was started.
+how it was started. A run that was cut short and does not go on, because
+its trigger gave another event or its workflow changed, is in the history
+too, with the steps it got through: it "was cut short by a restart, and
+started over".
 
 ![A run that went on after a restart](images/web-ui-workflow-went-on-desktop.png)
 
