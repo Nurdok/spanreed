@@ -544,10 +544,18 @@ location /app/ {
     proxy_pass http://127.0.0.1:5000;
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto $scheme;
-    proxy_read_timeout 60s;   # the long-poll holds for 25s
+    proxy_set_header X-Real-IP $remote_addr;  # who calls a workflow's address
+    proxy_read_timeout 75s;   # the long-poll holds for 25s, a web address up to 60s
     proxy_buffering off;
 }
 ```
+
+A workflow's web address (`/app/hooks/…`, see
+[workflows.md](workflows.md#a-device-runs-a-workflow)) counts calls with a
+wrong token for each client, by `X-Real-IP`. Without that header every
+client counts as nginx itself, so one who sends wrong tokens would make the
+right token wait too. Its answer can wait 60 seconds, which nginx's default
+`proxy_read_timeout` of 60 seconds cuts short.
 
 ## Sign in with Google
 

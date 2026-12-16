@@ -20,6 +20,12 @@ _STEP_ID_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 RESERVED_IDS = frozenset(
     {"and", "or", "not", "in", "is", "if", "else", "true", "false", "none"}
 )
+# What a step does when it fails: fail the run, or let the run go on.
+FAIL = "fail"
+GO_ON = "go on"
+IF_FAILS = (FAIL, GO_ON)
+# What a step that may fail gives, besides the outputs of its block.
+FAILED_OUTPUTS = ("failed", "error")
 
 
 @dataclass
@@ -37,6 +43,9 @@ class Step:
     steps: list[Step] = field(default_factory=list)
     # The steps that a branch runs if it goes the other way.
     otherwise: list[Step] = field(default_factory=list)
+    # ``go on``: a failure of the step does not fail the run. The step then
+    # gives ``failed`` and ``error``, and nothing for its other outputs.
+    if_fails: str = FAIL
 
     @classmethod
     def from_data(cls, data: dict[str, Any]) -> Step:
@@ -80,8 +89,22 @@ class Workflow:
         return self.command_name or self.name
 
     def to_data(self) -> dict[str, Any]:
-        """Return the workflow as JSON data."""
-        return dataclasses.asdict(self)
+        """Return the workflow as JSON data.
+
+        A step that fails the run when it fails, as steps do, says nothing
+        about it: the data of the workflows from before stays the same.
+        """
+        data = dataclasses.asdict(self)
+
+        def bare(steps: list[dict[str, Any]]) -> None:
+            for step in steps:
+                if step.get("if_fails") == FAIL:
+                    del step["if_fails"]
+                bare(step["steps"])
+                bare(step["otherwise"])
+
+        bare(data["steps"])
+        return data
 
     @classmethod
     def from_data(cls, data: dict[str, Any]) -> Workflow:
@@ -168,6 +191,24 @@ def _step_problems(
         else:
             where = f"{where}, {block.title}"
             found.extend(f"{where}: {p}" for p in _input_problems(block, step))
+            if step.if_fails not in IF_FAILS:
+                found.append(
+                    f"{where}: “if_fails” is “{FAIL}” or “{GO_ON}”, not "
+                    f"“{step.if_fails}”."
+                )
+            elif step.if_fails == GO_ON and block.lanes():
+                found.append(
+                    f"{where}: it holds steps, so it cannot go on when it fails: "
+                    "the steps inside it can."
+                )
+            elif step.if_fails == GO_ON:
+                taken = {f.name for f in dataclasses.fields(block.Output)}
+                for name in FAILED_OUTPUTS:
+                    if name in taken:
+                        found.append(
+                            f"{where}: it cannot go on when it fails: it gives "
+                            f"“{name}” itself."
+                        )
 
         early = dict(step.inputs)
         # What says when a loop ends is about the steps inside it too.

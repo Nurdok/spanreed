@@ -29,7 +29,7 @@ import json
 from typing import Any
 
 from spanreed import config_form
-from spanreed.workflows import conditions, expressions
+from spanreed.workflows import conditions, expressions, model
 from spanreed.workflows.blocks import Action, BlockRegistry, Trigger
 from spanreed.workflows.model import Step, TriggerSpec, Workflow
 
@@ -321,6 +321,10 @@ def _steps(
         # A block that is not there is a problem of the workflow, which
         # the check of the whole workflow reports.
         inside = _steps(registry, sent.get("steps", []), f"{prefix}{number}.", found)
+        if_fails = sent.get("if_fails", model.FAIL)
+        if not isinstance(if_fails, str):
+            found.append(f"{where}: what it does if it fails is not text.")
+            if_fails = model.FAIL
         steps.append(
             Step(
                 id=sent["id"],
@@ -335,6 +339,7 @@ def _steps(
                     found,
                     first=len(inside) + 1,
                 ),
+                if_fails=if_fails,
             )
         )
     return steps

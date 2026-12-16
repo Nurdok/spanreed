@@ -251,6 +251,7 @@ A step cannot have an id that templates read as something else: `if`, `not`,
 | `core.random-schedule` At random times | trigger | Workflows |
 | `core.called` When another workflow runs it | trigger | Workflows |
 | `core.command` When I run its command | trigger | Workflows |
+| `core.webhook` When its web address is called | trigger | Workflows |
 | `core.started` Spanreed started | trigger | Workflows |
 | `core.error` Spanreed had an error | trigger | Workflows |
 | `core.continue-if` Only continue if | logic | Workflows |
@@ -261,6 +262,7 @@ A step cannot have an id that templates read as something else: `if`, `not`,
 | `core.stop` End the run | logic | Workflows |
 | `core.call-workflow` Run a workflow | logic | Workflows |
 | `core.run-one` Run one workflow | logic | Workflows |
+| `core.return` Give back a value | logic | Workflows |
 | `core.remember` Remember | logic | Workflows |
 | `core.recall` Recall | logic | Workflows |
 | `core.forget` Forget | logic | Workflows |
@@ -399,8 +401,9 @@ it starts no run by itself.
 
 #### Inputs of a run
 
-A workflow that is started on purpose ("When I run its command", "When
-another workflow runs it") can declare **inputs**: the values that a run is
+A workflow that is started on purpose ("When I run its command", "When its
+web address is called", "When another workflow runs it") can declare
+**inputs**: the values that a run is
 started with. The workflow says which ones it takes, so whoever starts it,
 an AI agent among them, fills in only what the workflow asks for, and the
 workflow stays in control of what a value can change.
@@ -432,7 +435,9 @@ Steps read a value as `{{ trigger.inputs.supplement }}`, next to
 text wherever the value decides what is written: a workflow that takes
 `supplement` as one of two names can only mark those two.
 
-- **An agent** gives the values with `run_workflow` (see [mcp.md](mcp.md)).
+- **An agent** gives the values with `run_workflow` (see [mcp.md](mcp.md)),
+  and **a device** gives them in the body of its call (see
+  [A device runs a workflow](#a-device-runs-a-workflow)).
   A name that is not declared, a required input that is missing, a value of
   the wrong type or one that is not allowed is refused with what is wrong,
   and nothing runs. A workflow that declares no inputs takes none.
@@ -565,7 +570,7 @@ usually hides.
 
 | Block | Does | Gives |
 | --- | --- | --- |
-| Run a workflow | Runs the workflow of that name, and goes on when it is over | `status`, `finished`, `outcome` |
+| Run a workflow | Runs the workflow of that name, and goes on when it is over | `status`, `finished`, `outcome`, `result` |
 | Run one workflow | Runs one of several: one picked at random, or the user's pick | `ran`, `status`, `on_offer` |
 
 ```json
@@ -609,6 +614,98 @@ usually hides.
 
 A block runs a workflow through `ctx.workflows`, with `run(name)` and
 `on_offer(names)`.
+
+#### Give back a value
+
+"Give back a value" (`core.return`) ends the run, as finished, and gives a
+value back to whoever started it. The value is anything a template gives:
+a text, a number, a list, an object.
+
+```json
+{"id": "back", "block": "core.return",
+ "inputs": {"value": {"todo": "{{ todo.count }}", "chips": "{{ note.chips }}"}}}
+```
+
+- **Run a workflow** gives it as `result`: `{{ call.result.todo }}`.
+- **An agent** reads it as `result` in `run_workflow` and `list_runs`.
+- **A device** that called the workflow's web address gets it as `result`
+  in the answer.
+- The history of the run shows it under the last step.
+
+A run that never gets to the step gives nothing back: `result` is null. Like
+"End the run", it ends the whole run, also from inside a loop or a branch,
+and the steps after it do not run. A value is at most 100,000 characters as
+JSON.
+
+### Go on if a step fails
+
+A step fails the run when it fails. A step can go on instead:
+
+```json
+{"id": "chips", "block": "obsidian.read-daily-note", "inputs": {},
+ "if_fails": "go on"}
+```
+
+Such a step gives two outputs more, `failed` (yes or no) and `error` (what
+went wrong, empty if nothing did). If it fails, its other outputs are
+empty, and the run goes on with the next step, which can ask
+`{{ chips.failed }}`. The history shows the step as failed, with its error,
+and that the run went on. In the editor it is **If it fails** on the card:
+**End the run** or **Go on with the next step**.
+
+A step that holds steps, a loop or a branch, cannot go on when it fails:
+the steps inside it can. `"if_fails": "fail"` is how it was before, and is
+left out of the JSON.
+
+### A device runs a workflow
+
+A workflow whose trigger is "When its web address is called"
+(`core.webhook`) runs when a device, such as a Stream Deck, calls its
+address. It is also a command, like "When I run its command", and can
+declare inputs the same way.
+
+On the workflow's page, **Make a token** gives it an address and a token.
+The token is shown once: only its digest is kept. **Make a new token**
+stops the old one and keeps the address. **Revoke** stops the token and
+keeps the address, so nothing can run the workflow from there until a new
+token is made. Deleting the workflow deletes its address.
+
+```sh
+curl -X POST https://spanreed.ink/app/hooks/wh_… \
+  -H "Authorization: Bearer spanreed_hook_…" \
+  -H "Content-Type: application/json" \
+  -d '{"inputs": {"supplement": "creatine"}}'
+```
+
+```json
+{"status": "finished", "outcome": "finished.", "result": {"todo": 3}, "run_id": "…"}
+```
+
+- **The address is not the secret: the token is.** It goes in the
+  `Authorization` header, never in the address, so that it is not in a log
+  or a browser's history. Spanreed never logs the token or the body.
+- **The answer waits for the run**, 20 seconds unless the body says
+  `"wait"`, at most 60. A run that takes longer goes on, and the answer is
+  202 with `{"status": "running", "run_id": …}`: its history has how it
+  ended.
+- **Nobody is there to answer.** A step that asks fails, with "Nobody is
+  there to answer", also in a workflow that the run runs. The run sends no
+  summary. What a step sends, such as "Send message", it still sends.
+- **The run is not tried again** if it fails, and does not go on after a
+  restart: the device gets no answer then, and can call again.
+
+| Answer | When |
+| --- | --- |
+| 200 | The run is over: `status`, `outcome`, `result`, `run_id` |
+| 202 | The run is still going: `run_id` |
+| 400 | The body or its inputs are not what the workflow takes. Nothing ran |
+| 401 | The address or the token is wrong, or the token was revoked. The two are not told apart |
+| 405 | Not a POST |
+| 409 | The workflow is off, or cannot run. Said only to the right token |
+| 429 | Over 30 calls a minute to one address, or 10 calls with a wrong token a minute from one client. `Retry-After` says when to call again |
+
+Behind nginx, a client is told apart by the `X-Real-IP` header, and the
+answer can wait 60 seconds (see [web-ui.md](web-ui.md)).
 
 ### Files
 

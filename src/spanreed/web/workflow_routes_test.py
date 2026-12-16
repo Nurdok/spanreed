@@ -48,9 +48,13 @@ async def _workflows_app(
         if running:
             plugin._engine = engine
         with patch("spanreed.workflows.store.redis_api", new=fake), patch(
+            "spanreed.web.webhooks.redis_api", new=fake
+        ), patch(
             "spanreed.workflows.store.StoredTriggerState.get",
             new=AsyncMock(return_value="2999-01-01T00:00:00+00:00"),
-        ), patch.object(Plugin, "is_registered", async_return_true), patch(
+        ), patch.object(
+            Plugin, "is_registered", async_return_true
+        ), patch(
             "spanreed.apis.todoist_blocks.Todoist", autospec=True
         ) as todoist:
             todoist.for_user.return_value.get_overdue_tasks_with_label = AsyncMock(
@@ -790,6 +794,7 @@ def test_the_catalog_lists_the_blocks_with_a_card_for_a_new_step() -> None:
                 "core.send-message",
                 "core.notify",
                 "core.command",
+                "core.webhook",
                 "core.ask-choice",
                 "core.ask-each",
                 "core.ask-text",
@@ -798,6 +803,7 @@ def test_the_catalog_lists_the_blocks_with_a_card_for_a_new_step() -> None:
                 "core.called",
                 "core.call-workflow",
                 "core.run-one",
+                "core.return",
                 "core.remember",
                 "core.recall",
                 "core.forget",

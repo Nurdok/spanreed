@@ -86,6 +86,8 @@ def _step_data(step: dict[str, Any]) -> dict[str, Any]:
     for lane in ("steps", "otherwise"):
         if step.get(lane):
             kept[lane] = [_step_data(inside) for inside in step[lane]]
+    if step.get("if_fails", model.FAIL) != model.FAIL:
+        kept["if_fails"] = step["if_fails"]
     return kept
 
 
@@ -101,14 +103,24 @@ def _step(data: Any, count: list[int]) -> Step:
         raise ValueError("A step has no id or no block.")
     if not isinstance(inputs, dict):
         raise ValueError(f"The inputs of the step “{step_id}” are not an object.")
-    lanes = {}
+    lanes: dict[str, list[Step]] = {}
     for lane in ("steps", "otherwise"):
         inside = data.get(lane, [])
         if not isinstance(inside, list):
             raise ValueError(f"The steps inside “{step_id}” are not a list.")
         lanes[lane] = [_step(item, count) for item in inside]
+    if_fails = data.get("if_fails", model.FAIL)
+    if not isinstance(if_fails, str):
+        raise ValueError(f"What the step “{step_id}” does if it fails is not text.")
     # A file from before a plugin was renamed has the ids of that time.
-    return Step(id=step_id, block=current_block(block), inputs=inputs, **lanes)
+    return Step(
+        id=step_id,
+        block=current_block(block),
+        inputs=inputs,
+        steps=lanes["steps"],
+        otherwise=lanes["otherwise"],
+        if_fails=if_fails,
+    )
 
 
 def imported(

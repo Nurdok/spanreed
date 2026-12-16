@@ -365,14 +365,26 @@ class Interaction:
     turn itself. Sending needs no turn.
     """
 
-    def __init__(self, user: User) -> None:
-        """Create the way to talk to ``user``."""
+    def __init__(self, user: User, no_one_there: str = "") -> None:
+        """Create the way to talk to ``user``.
+
+        ``no_one_there`` says why nobody is there to answer, for a run that
+        nobody waits on in a conversation, such as one that a web address
+        started. A question then fails its step with that reason, rather
+        than wait for an answer. Sending needs nobody, and still sends.
+        """
         self._user = user
+        self._no_one_there = no_one_there
         self._lines: list[dict[str, str]] = []
         self._talked = False
         self._before_asking: Callable[[], Awaitable[None]] | None = None
         self._give_up_s: float | None = None
         self._gave_up = ""
+
+    @property
+    def no_one_there(self) -> str:
+        """Return why nobody is there to answer, or an empty text if someone is."""
+        return self._no_one_there
 
     @property
     def talked(self) -> bool:
@@ -407,8 +419,14 @@ class Interaction:
         self._give_up_s = give_up_s
         self._gave_up = gave_up
 
+    def _someone_there(self) -> None:
+        """Raise ``RuntimeError`` if nobody can answer a question of the run."""
+        if self._no_one_there:
+            raise RuntimeError(self._no_one_there)
+
     async def _answer(self, ask: Callable[[], Awaitable[_AnswerT]]) -> _AnswerT:
         """Ask one question, as ``asks_with`` set it up, and return the answer."""
+        self._someone_there()
         if self._before_asking is not None:
             await self._before_asking()
         if self._give_up_s is None:
@@ -439,6 +457,7 @@ class Interaction:
         A choice that is a list is a row of its own, and its texts count
         as choices in the order they are read.
         """
+        self._someone_there()
         bot = await UserInteractionApi.for_user(self._user)
         choice = await self._answer(
             lambda: bot.request_user_choice(prompt, choices, columns=columns)
@@ -452,6 +471,7 @@ class Interaction:
 
     async def request_user_input(self, prompt: str) -> str:
         """Ask the user for a text, and return it."""
+        self._someone_there()
         bot = await UserInteractionApi.for_user(self._user)
         answer = await self._answer(lambda: bot.request_user_input(prompt))
         self._keep(asked=prompt, answer=answer)
@@ -550,6 +570,8 @@ class Called:
     status: str
     # The same as the end of a sentence: "stopped at step 2, Only continue if."
     outcome: str
+    # What the workflow gave back with "Give back a value", or ``None``.
+    result: Any = None
 
 
 class Workflows(Protocol):
@@ -587,6 +609,24 @@ class NoWorkflows:
         raise ValueError(f"There is no workflow “{name}” here.")
 
 
+class RunResult:
+    """What a run gives back: the value of its "Give back a value" step.
+
+    One for the whole run. ``given`` says whether a step gave one, since
+    the value itself can be ``None``.
+    """
+
+    def __init__(self) -> None:
+        """Create a result that nothing was given to yet."""
+        self.given = False
+        self.value: Any = None
+
+    def give(self, value: Any) -> None:
+        """Set the value that the run gives back."""
+        self.given = True
+        self.value = value
+
+
 @dataclass(frozen=True)
 class StepContext:
     """What the engine hands to an action besides its inputs."""
@@ -600,9 +640,13 @@ class StepContext:
     memory: Memory = dataclasses.field(default=cast(Memory, None))
     # The user's other workflows, for a step that runs one.
     workflows: Workflows = dataclasses.field(default=cast(Workflows, None))
+    # What the run gives back, for "Give back a value".
+    result: RunResult = dataclasses.field(default=cast(RunResult, None))
 
     def __post_init__(self) -> None:
         """Fill in what was not given, with what a test of a block can use."""
+        if self.result is None:
+            object.__setattr__(self, "result", RunResult())
         if self.interaction is None:
             object.__setattr__(self, "interaction", Interaction(self.user))
         if self.memory is None:

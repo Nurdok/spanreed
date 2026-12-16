@@ -2,7 +2,9 @@
 
 A workflow that is a part of others has the trigger "When another workflow
 runs it". "Run a workflow" runs one by its name, and "Run one workflow"
-picks one of several, at random or by asking the user.
+picks one of several, at random or by asking the user. "Give back a value"
+ends a run with a value for what started it: the step that ran it, a web
+address, or an agent.
 
 The other workflow runs inside the run of the step: in the same
 conversation, and the step is over when it is. Its trace is in its own
@@ -13,6 +15,7 @@ hand without a question, such as a schedule.
 from __future__ import annotations
 
 import asyncio
+import json
 import random
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
@@ -31,9 +34,12 @@ from spanreed.workflows.blocks import (
     Action,
     Block,
     BlockKind,
+    NoOutput,
     StepContext,
+    StopRun,
     TriggerContext,
 )
+from spanreed.workflows.values import whole_data
 
 # Indirection so that tests can say which one is picked.
 _choice = random.choice
@@ -79,6 +85,11 @@ class CallWorkflowOutput:
     )
     finished: bool = described("Whether its run got to the end")
     outcome: str = described("How its run went, in a sentence")
+    result: Any = described(
+        "What it gave back with “Give back a value”. Nothing if it gave "
+        "nothing back",
+        default=None,
+    )
 
 
 class CallWorkflow(Action[CallWorkflowInput, CallWorkflowOutput]):
@@ -102,6 +113,7 @@ class CallWorkflow(Action[CallWorkflowInput, CallWorkflowOutput]):
             status=called.status,
             finished=called.status == "finished",
             outcome=called.outcome,
+            result=called.result,
         )
 
 
@@ -172,6 +184,48 @@ class RunOne(Action[RunOneInput, RunOneOutput]):
         return RunOneOutput(ran=called.name, status=called.status, on_offer=on_offer)
 
 
+# The most that a run gives back, in characters of JSON.
+MAX_RESULT = 100_000
+GAVE_BACK = "Gave back a value."
+
+
+@dataclass
+class GiveBackInput:
+    """What the run gives back."""
+
+    value: Any = field(
+        metadata={
+            HELP_KEY: "A value, a list, or names with values, such as "
+            '{"todos": "{{ todos.count }}"}'
+        }
+    )
+
+
+class GiveBack(Action[GiveBackInput, NoOutput]):
+    """Give a value back to what started the run, and end the run there.
+
+    The run ends as finished. A web address that started it answers with
+    the value, "Run a workflow" gives it as its output ``result``, and so
+    does an agent's run. Inside a loop or a branch it ends the whole run.
+    """
+
+    id = "core.return"
+    title = "Give back a value"
+    kind = BlockKind.LOGIC
+
+    async def run(self, ctx: StepContext, inputs: GiveBackInput) -> NoOutput:
+        """Keep the value as the run's result, and end the run."""
+        value = whole_data(inputs.value)
+        size = len(json.dumps(value))
+        if size > MAX_RESULT:
+            raise ValueError(
+                f"The value is {size} characters long as JSON. A run gives "
+                f"back at most {MAX_RESULT}."
+            )
+        ctx.result.give(value)
+        raise StopRun(GAVE_BACK, whole_run=True)
+
+
 def calling_blocks() -> list[Block]:
     """Return the blocks with which one workflow runs another."""
-    return [WhenCalled(), CallWorkflow(), RunOne()]
+    return [WhenCalled(), CallWorkflow(), RunOne(), GiveBack()]
