@@ -15,7 +15,11 @@ from typing import Any, Literal
 
 import yaml
 
-from spanreed.apis.obsidian import ObsidianApi, ObsidianPluginTooOld
+from spanreed.apis.obsidian import (
+    ObsidianApi,
+    ObsidianApiTimeoutError,
+    ObsidianPluginTooOld,
+)
 from spanreed.apis.obsidian_watch import AnsweringAgain, StoppedAnswering
 from spanreed.interaction import UserInteractionApi
 from spanreed.workflows.blocks import Action, Block, StepContext
@@ -620,6 +624,56 @@ class QueryDataview(Action[QueryDataviewInput, QueryDataviewOutput]):
         return QueryDataviewOutput(rows=rows, count=len(rows))
 
 
+@dataclass
+class RunScriptInput:
+    """Which script, and what to give it."""
+
+    path: str = described(
+        "The path of the script in the vault, such as Scripts/Spanreed/chips.js. "
+        "It has to be in the script folder that the Spanreed plugin's "
+        "settings in Obsidian name"
+    )
+    input: Any = described(
+        "A value for the script, which it gets as “input”: a text, a number, "
+        "a list, or names with values. Empty: nothing",
+        default=None,
+    )
+
+
+@dataclass
+class RunScriptOutput:
+    """What the script gave back."""
+
+    result: Any = described("The value that the script returned")
+
+
+class RunScript(Action[RunScriptInput, RunScriptOutput]):
+    """Run a script from the vault's script folder, and give back its value.
+
+    For values that a Dataview query cannot work out. The script is
+    JavaScript that runs in Obsidian with Dataview (“dv”) and the input
+    (“input”), and returns a value. Only scripts in the folder that the
+    Spanreed plugin's settings name run, and Spanreed cannot write, move or
+    delete files there, so a workflow cannot change what a script does.
+    Obsidian is asked once and has 30 seconds to answer.
+    """
+
+    id = "obsidian.run-script"
+    title = "Run vault script"
+
+    async def run(self, ctx: StepContext, inputs: RunScriptInput) -> RunScriptOutput:
+        """Run the script, and return what it returned."""
+        obsidian = await ObsidianApi.for_user(ctx.user)
+        try:
+            result = await obsidian.run_script(inputs.path, inputs.input)
+        except ObsidianApiTimeoutError:
+            raise TimeoutError(
+                "Obsidian did not answer within 30 seconds. Is it open, with "
+                "the Spanreed plugin on?"
+            ) from None
+        return RunScriptOutput(result=result)
+
+
 # -- the files of the vault -----------------------------------------------------
 
 
@@ -836,6 +890,7 @@ def obsidian_blocks() -> list[Block]:
         CreateDailyNote(),
         FindDailyNote(),
         QueryDataview(),
+        RunScript(),
         GetNoteProperty(),
         SetNoteProperties(),
         AddToListProperty(),

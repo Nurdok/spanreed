@@ -155,7 +155,17 @@ class ObsidianApi:
         self,
         method: str,
         params: dict[str, Any] | None = None,
+        *,
+        attempts: int = 3,
+        notify: bool = True,
     ) -> Any:
+        """Ask the plugin in Obsidian to do something, and return its answer.
+
+        Each try waits 30 seconds for an answer. ``attempts`` says how many
+        tries there are. With ``notify`` off, a failure is only raised, and
+        not also told to the user: for a request whose step says itself what
+        went wrong, and that may run often.
+        """
         if params is not None and "filepath" in params:
             if not str(params["filepath"] or "").strip():
                 # Before Obsidian is asked: it would look for a note with no
@@ -167,7 +177,7 @@ class ObsidianApi:
                     "Spanreed plugin for Obsidian is too old to say where "
                     "the note is. Update the plugin."
                 )
-        max_attempts = 3
+        max_attempts = attempts
         request_queue_name: str = f"obsidian-plugin-tasks:{self._user.id}"
         self._progress_message = None
 
@@ -269,8 +279,9 @@ class ObsidianApi:
             # Durable LOW-lane notify, not send_message: this path fires from
             # background syncs too, and must never raise RetryAfter or add to
             # interactive send pressure during a flood-control ban.
-            bot = await UserInteractionApi.for_user(self._user)
-            await bot.notify(msg)
+            if notify:
+                bot = await UserInteractionApi.for_user(self._user)
+                await bot.notify(msg)
             result: Any = response.get("result")
             if result == "file not found":
                 raise FileNotFoundError(str(result))
@@ -394,6 +405,23 @@ class ObsidianApi:
                 for values in query_result["values"]
             ]
         return query_result
+
+    async def run_script(self, path: str, script_input: Any = None) -> Any:
+        """Run a script from the vault's script folder, and return its value.
+
+        The plugin runs only scripts in the folder that its settings name,
+        and Spanreed cannot change the files there. Obsidian is asked once,
+        and a failure is not told besides: the step that runs the script
+        says it, and a device may ask for a script every few minutes.
+        """
+        if not str(path or "").strip():
+            raise ValueError("This step names no script: the path is empty.")
+        return await self._send_request(
+            "run-script",
+            {"path": path, "input": script_input},
+            attempts=1,
+            notify=False,
+        )
 
     async def list_dir(self, dirpath: str) -> list[str]:
         return typing.cast(

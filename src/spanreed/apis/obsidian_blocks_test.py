@@ -5,7 +5,11 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from spanreed.apis.obsidian import DailyNote, ObsidianPluginTooOld
+from spanreed.apis.obsidian import (
+    DailyNote,
+    ObsidianApiTimeoutError,
+    ObsidianPluginTooOld,
+)
 from spanreed.apis.obsidian_blocks import (
     DeleteFile,
     DeleteFileInput,
@@ -25,6 +29,8 @@ from spanreed.apis.obsidian_blocks import (
     GetNotePropertyInput,
     QueryDataview,
     QueryDataviewInput,
+    RunScript,
+    RunScriptInput,
     CreateDailyNote,
     CreateDailyNoteOutput,
     DailyNoteInput,
@@ -81,6 +87,7 @@ def test_the_obsidian_blocks_are_well_formed() -> None:
         "obsidian.create-daily-note",
         "obsidian.find-daily-note",
         "obsidian.query-dataview",
+        "obsidian.run-script",
         "obsidian.get-note-property",
         "obsidian.set-note-properties",
         "obsidian.add-to-list-property",
@@ -1005,3 +1012,65 @@ def test_delete_file_of_a_file_that_is_not_there(mock_obsidian: AsyncMock) -> No
                 DeleteFileInput(path="Assets/scans/a.pdf", if_missing="fail"),
             )
         )
+
+
+@patch_obsidian("spanreed.apis.obsidian_blocks")
+def test_run_script_gives_back_what_the_script_returned(
+    mock_obsidian: AsyncMock,
+) -> None:
+    chips = [{"name": "Steps", "text": "8,640", "colour": "orange"}]
+    mock_obsidian.run_script = AsyncMock(return_value=chips)
+
+    output = asyncio.run(
+        RunScript().run(
+            _context(),
+            RunScriptInput(
+                path="Scripts/Spanreed/chips.js", input={"date": "2026-12-17"}
+            ),
+        )
+    )
+
+    assert output.result == chips
+    mock_obsidian.run_script.assert_awaited_once_with(
+        "Scripts/Spanreed/chips.js", {"date": "2026-12-17"}
+    )
+
+
+@patch_obsidian("spanreed.apis.obsidian_blocks")
+def test_run_script_gives_the_script_nothing_by_default(
+    mock_obsidian: AsyncMock,
+) -> None:
+    mock_obsidian.run_script = AsyncMock(return_value=None)
+
+    output = asyncio.run(
+        RunScript().run(_context(), RunScriptInput(path="Scripts/Spanreed/x.js"))
+    )
+
+    assert output.result is None
+    mock_obsidian.run_script.assert_awaited_once_with("Scripts/Spanreed/x.js", None)
+
+
+@patch_obsidian("spanreed.apis.obsidian_blocks")
+def test_run_script_says_when_obsidian_does_not_answer(
+    mock_obsidian: AsyncMock,
+) -> None:
+    mock_obsidian.run_script = AsyncMock(side_effect=ObsidianApiTimeoutError("x"))
+
+    with pytest.raises(TimeoutError, match="Obsidian did not answer within 30 seconds"):
+        asyncio.run(
+            RunScript().run(_context(), RunScriptInput(path="Scripts/Spanreed/x.js"))
+        )
+
+
+@patch_obsidian("spanreed.apis.obsidian_blocks")
+def test_run_script_passes_on_what_the_plugin_refused(
+    mock_obsidian: AsyncMock,
+) -> None:
+    mock_obsidian.run_script = AsyncMock(
+        side_effect=RuntimeError(
+            "Obsidian request 'run-script' failed: x.js is not in the script folder"
+        )
+    )
+
+    with pytest.raises(RuntimeError, match="not in the script folder"):
+        asyncio.run(RunScript().run(_context(), RunScriptInput(path="x.js")))
