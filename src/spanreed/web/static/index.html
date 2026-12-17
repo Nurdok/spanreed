@@ -171,6 +171,14 @@
   .wf-problems ul { margin: 4px 0 0; padding-left: 18px; }
   .wf-notes { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 14px; color: var(--muted); }
   .wf-notes ul { margin: 4px 0 0; padding-left: 18px; color: var(--fg); }
+  .wf-hook { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 14px;
+             display: flex; flex-direction: column; gap: 8px; max-width: 760px; }
+  .wf-hook .help { color: var(--muted); font-size: 13px; }
+  .wf-hook .row-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+  .wf-hook code.copyable { font-size: 12px; padding: 3px 6px; border-radius: 6px; background: var(--bg);
+                           border: 1px solid var(--line); overflow-wrap: anywhere; user-select: all; min-width: 0; }
+  .wf-hook .token-made { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 8px;
+                         border: 1px solid var(--accent); }
   .wf-test { background: var(--card); border: 1px solid var(--line); border-radius: 10px; max-width: 760px; }
   .wf-test > .t-top { display: flex; align-items: center; gap: 8px; padding: 9px 12px; font-size: 14px; }
   .wf-test > .t-top .link { margin-left: auto; }
@@ -281,6 +289,8 @@
   .wc-tools button:disabled { opacity: .35; cursor: default; }
   .wc-tools .rm { margin-left: auto; }
   .wc-note { padding: 0 10px 8px; font-size: 12px; color: var(--k); }
+  .wc-fails { display: flex; align-items: center; gap: 8px; padding: 0 10px 8px; font-size: 12px; color: var(--muted); }
+  .wc-fails select { flex: 1; min-width: 0; }
   .wc-tools .rm:hover { border-color: var(--err); color: var(--err); }
   /* Earlier and later are left and right in the lane, up and down in a column. */
   .wc-tools .v, .inner .wc-tools .h { display: none; }
@@ -1418,6 +1428,10 @@ function renderCard(card, badge, sources, edit) {
   c.append(head, el("div", "wc-kind", card.kind));
   if (edit && edit.list) c.append(stepTools(card, edit));
   if (edit && card.id === "trigger") c.append(triggerTools());
+  // Whether a failure of the step ends the run. A loop or a branch holds
+  // steps of its own, which say it themselves.
+  if (edit && edit.list && !(card.lanes || []).length) c.append(ifFailsTools(card));
+  else if (card.if_fails === GO_ON) c.append(el("div", "wc-note", "If it fails, the run goes on."));
   if (card.fields.length) {
     const sec = el("div", "wc-sec");
     for (const field of card.fields) {
@@ -1492,7 +1506,8 @@ function draftCards() {
     number(step.otherwise, step.number + ".", step.steps.length + 1);
   });
   number(draft.steps, "", 1);
-  const view = (step) => ({ ...step.card, id: step.id, number: step.number,
+  const view = (step) => ({ ...step.card, id: step.id, number: step.number, if_fails: step.if_fails,
+                            outputs: step.if_fails === GO_ON ? [...step.card.outputs, ...FAILED_OUTPUTS] : step.card.outputs,
                             steps: step.steps.map(view), otherwise: step.otherwise.map(view) });
   return { trigger: { ...draft.trigger.card, id: "trigger" }, steps: draft.steps.map(view) };
 }
@@ -1537,9 +1552,18 @@ const draftInputs = (card) => Object.fromEntries(card.fields.filter((f) => f.edi
   .map((f) => [f.name, draftInput(f.edit)]));
 // A step of the draft keeps the card it is drawn from: its title, its
 // inputs and how each is edited, its outputs.
+// A step that goes on when it fails gives two outputs more, which its card
+// shows after its block's own.
+const GO_ON = "go on";
+const FAILED_OUTPUTS = [
+  { name: "failed", type: "yes or no", help: "Whether the step failed. The run went on all the same." },
+  { name: "error", type: "text", help: "What went wrong, if the step failed. Empty if it did not." },
+];
+const blockCard = (card) => card.if_fails === GO_ON
+  ? { ...card, outputs: card.outputs.slice(0, -FAILED_OUTPUTS.length) } : card;
 const draftSteps = (cards) => cards.map((card) =>
   ({ id: card.id, block: card.block, inputs: draftInputs(card), steps: draftSteps(card.steps || []),
-     otherwise: draftSteps(card.otherwise || []), card }));
+     otherwise: draftSteps(card.otherwise || []), if_fails: card.if_fails || "fail", card: blockCard(card) }));
 
 async function startEditing(d) {
   // The blocks that a step can be added from.
@@ -1586,7 +1610,7 @@ function addStepButton(list, index, cls) {
   b.onclick = () => openBlockPicker((entry) => {
     const card = structuredClone(entry.card);
     list.splice(index, 0, { id: newStepId(entry.block), block: entry.block, inputs: draftInputs(card),
-                            steps: [], otherwise: [], card });
+                            steps: [], otherwise: [], if_fails: "fail", card });
     draft.changed = true;
     redrawEditor();
   });
@@ -1611,6 +1635,19 @@ function stepTools(card, edit) {
     tool("", "Move later", [["h", "→"], ["v", "↓"]], i < list.length - 1, () => swap(i, i + 1)),
     tool("rm", "Remove", [["", "Remove"]], true, () => list.splice(i, 1)));
   return tools;
+}
+
+// What a failure of the step does: end the run, or go on with the next step.
+function ifFailsTools(card) {
+  const box = el("label", "wc-fails"), select = el("select");
+  for (const [value, text] of [["fail", "End the run"], [GO_ON, "Go on with the next step"]]) {
+    const o = el("option", "", text); o.value = value; select.append(o);
+  }
+  select.value = card.if_fails === GO_ON ? GO_ON : "fail";
+  select.setAttribute("aria-label", "If it fails: " + card.title);
+  select.onchange = () => { draftStep(card.id).if_fails = select.value; draft.changed = true; redrawEditor(); };
+  box.append(el("span", "", "If it fails"), select);
+  return box;
 }
 
 // The trigger cannot be moved or removed, but it can be changed for another.
@@ -1974,7 +2011,8 @@ function openValueSheet(box, offers) {
 // The draft as the server takes it: without the cards it is drawn from.
 function draftForm() {
   const bare = (steps) => steps.map((step) => ({ id: step.id, block: step.block, inputs: step.inputs,
-                                                 steps: bare(step.steps), otherwise: bare(step.otherwise) }));
+                                                 steps: bare(step.steps), otherwise: bare(step.otherwise),
+                                                 ...(step.if_fails === GO_ON ? { if_fails: GO_ON } : {}) }));
   return { name: draft.name, command_name: draft.command_name,
            trigger: { block: draft.trigger.block, params: draft.trigger.params }, steps: bare(draft.steps) };
 }
@@ -2100,7 +2138,7 @@ function traceLines(row, label, data) {
 function traceStep(step, cards, place) {
   const card = cards[step.id];
   const row = el("div", "tstep k-" + (card ? card.kind : "action")), h = el("div", "t-head");
-  const how = step.status === "ok" ? step.duration_ms + " ms"
+  const how = step.went_on ? "failed, the run went on" : step.status === "ok" ? step.duration_ms + " ms"
     : step.status === "stopped" ? "stopped here" : "failed";
   h.append(el("strong", "", step.title), el("small", "", how));
   // A step that the workflow no longer has is numbered by its place.
@@ -2177,6 +2215,14 @@ function renderTrace(run, d) {
   trace.append(first);
   const cards = Object.fromEntries(allSteps(d.steps).map((step) => [step.id, step]));
   run.steps.forEach((step, i) => trace.append(traceStep(step, cards, String(i + 1))));
+  // What the run gave back with "Give back a value".
+  if (run.result !== undefined && run.result !== null) {
+    const back = el("div", "tstep k-logic"), h = el("div", "t-head");
+    h.append(el("strong", "", "Gave back"));
+    back.append(el("span", "num", "↩"), h, el("div", "kv", typeof run.result === "string" ? run.result
+                                                          : JSON.stringify(run.result)));
+    trace.append(back);
+  }
   return trace;
 }
 
@@ -2190,7 +2236,8 @@ async function renderHistory(d, body) {
   const list = el("div", "runs");
   for (const run of runs) {
     const item = el("details", "run"), sum = el("summary");
-    const how = (run.test ? "Test" : run.called_by ? "Run by “" + run.called_by + "”" : run.manual ? "By hand" : "By itself") +
+    const how = (run.test ? "Test" : run.called_by ? "Run by “" + run.called_by + "”" : run.at_address ? "From its web address"
+                 : run.manual ? "By hand" : "By itself") +
                 (run.attempt > 1 ? ", try " + run.attempt : "") +
                 (run.picked_up ? ", went on after a restart" : "");
     sum.append(el("span", "dot " + runDot(run)), el("span", "run-when", when(run.started_at)),
@@ -2257,6 +2304,8 @@ function renderWorkflow(d) {
     parts.push(box);
   }
 
+  if (d.webhook) parts.push(renderHook(d));
+
   if (d.warnings.length) {
     const box = el("div", "wf-notes"), ul = el("ul");
     for (const warning of d.warnings) ul.append(el("li", "", warning));
@@ -2281,6 +2330,60 @@ function renderWorkflow(d) {
   parts.push(tabs, body);
   main.replaceChildren(...parts);
   show(workflowTab);
+}
+
+// The token just made for the web address of a workflow. It is shown until
+// the user hides it or opens another workflow: it is not shown again.
+let hookMade = null;
+
+// The web address of a workflow, and its token: make, make again, revoke.
+function renderHook(d) {
+  const hook = d.webhook, box = el("div", "wf-hook");
+  if (hookMade && hookMade.id !== d.id) hookMade = null;
+  box.append(el("strong", "", "Web address"));
+  box.append(el("div", "help", "A device runs this workflow with a POST to this address, with the token in the " +
+    "header “Authorization: Bearer ”. The answer holds what the workflow gives back. Nobody can answer a " +
+    "question in such a run, so a step that asks fails."));
+  if (hook.address) {
+    const line = el("div", "row-line");
+    line.append(el("code", "copyable", hook.address));
+    box.append(line);
+  }
+  if (hookMade) {
+    const once = el("div", "token-made"), line = el("div", "row-line");
+    once.setAttribute("role", "status");
+    once.append(el("strong", "", "The token. Copy it now: it is not shown again."));
+    const copy = el("button", "small", "Copy"), hide = el("button", "small", "Done");
+    copy.onclick = async () => { await navigator.clipboard.writeText(hookMade.token); copy.textContent = "Copied"; };
+    hide.onclick = () => { hookMade = null; renderWorkflow(d); };
+    line.append(el("code", "copyable", hookMade.token), copy, hide);
+    once.append(line);
+    box.append(once);
+  }
+  const tools = el("div", "row-line"), make = el("button", "small", hook.has_token ? "Make a new token" : "Make a token");
+  tools.append(el("span", "help", hook.has_token ? "It has a token, made " + hook.token_created + "." : "It has no token, " +
+                                                    "so nothing can run it from there."));
+  make.onclick = async () => {
+    if (hook.has_token && !confirm("Make a new token? The device that has the old one can no longer run this workflow.")) return;
+    make.disabled = true;
+    const res = await post("workflows/" + encodeURIComponent(d.id) + "/webhook");
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) { make.disabled = false; box.append(el("div", "sys err", body.error || "That did not work.")); return; }
+    hookMade = { id: d.id, token: body.token };
+    openWorkflow(d.id);
+  };
+  tools.append(make);
+  if (hook.has_token) {
+    const revoke = el("button", "small", "Revoke");
+    revoke.onclick = async () => {
+      if (!confirm("Revoke the token? Nothing can run this workflow from its address until you make a new one.")) return;
+      await api("workflows/" + encodeURIComponent(d.id) + "/webhook", { method: "DELETE", headers: HEADERS });
+      openWorkflow(d.id);
+    };
+    tools.append(revoke);
+  }
+  box.append(tools);
+  return box;
 }
 
 // What a workflow remembers between runs: the names, and a way to forget them.

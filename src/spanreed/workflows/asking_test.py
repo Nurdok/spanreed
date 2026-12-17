@@ -61,6 +61,7 @@ def test_the_asking_blocks_are_well_formed() -> None:
         registry.register(block, fake_plugin())
     assert [block.id for block in asking_blocks()] == [
         "core.command",
+        "core.webhook",
         "core.ask-choice",
         "core.ask-each",
         "core.ask-text",

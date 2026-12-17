@@ -83,6 +83,7 @@ def test_the_calling_blocks_are_well_formed() -> None:
         "core.called",
         "core.call-workflow",
         "core.run-one",
+        "core.return",
     ]
     assert WhenCalled.Manual is NoQuestion
 
@@ -132,6 +133,7 @@ def test_a_step_runs_another_workflow_and_goes_on_when_it_is_over(
         "status": "finished",
         "finished": True,
         "outcome": "finished.",
+        "result": None,
     }
     # The other workflow's run is in its own history, and says who ran it.
     assert (called["status"], called["called_by"], called["manual"]) == (

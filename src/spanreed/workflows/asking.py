@@ -149,6 +149,20 @@ class Command(Trigger[CommandParams, Started]):
         )
 
 
+class AtAddress(Command):
+    """Start a run when its web address is called, or when the user runs it.
+
+    The workflow has a web address and a token, both made on its page. A
+    POST to the address with the token runs it, and the answer holds what
+    it gave back with "Give back a value". Nobody waits in a conversation
+    for such a run: a step that asks fails, and the run says nothing about
+    how it went. It is also a command, like "When I run its command".
+    """
+
+    id = "core.webhook"
+    title = "When its web address is called"
+
+
 @dataclass
 class StopInput:
     """The input of ``Stop``."""
@@ -534,4 +548,12 @@ class AskEach(AskLoop[AskEachInput, AskEachOutput]):
 
 def asking_blocks() -> list[Block]:
     """Return the blocks for asking, with what a workflow that asks needs."""
-    return [Command(), AskChoice(), AskEach(), AskText(), AskList(), Stop()]
+    return [
+        Command(),
+        AtAddress(),
+        AskChoice(),
+        AskEach(),
+        AskText(),
+        AskList(),
+        Stop(),
+    ]

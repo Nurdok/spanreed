@@ -16,7 +16,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from spanreed import config_form
-from spanreed.workflows import editing
+from spanreed.workflows import editing, model
 from spanreed.workflows.blocks import (
     Action,
     Block,
@@ -129,6 +129,21 @@ def _card(
     }
 
 
+# What a step that goes on when it fails gives as well (see ``model.Step``).
+FAILED_OUTPUTS = [
+    {
+        "name": "failed",
+        "type": "yes or no",
+        "help": "Whether the step failed. The run went on all the same.",
+    },
+    {
+        "name": "error",
+        "type": "text",
+        "help": "What went wrong, if the step failed. Empty if it did not.",
+    },
+]
+
+
 def outputs_of(cls: type[Any]) -> list[dict[str, str]]:
     """Return what a block gives, for the page: each output with what it is.
 
@@ -196,6 +211,9 @@ def _step_cards(
             engine, step.otherwise, prefix=f"{number}.", first=len(step.steps) + 1
         )
         card["lanes"] = _lanes(engine.registry.get(step.block))
+        card["if_fails"] = step.if_fails
+        if step.if_fails == model.GO_ON:
+            card["outputs"] = card["outputs"] + FAILED_OUTPUTS
         cards.append(card)
     return cards
 

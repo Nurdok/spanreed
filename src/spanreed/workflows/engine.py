@@ -21,6 +21,11 @@ A run keeps its place after each of its steps (see ``_Place``). If Spanreed
 is restarted in the middle of a run, the run goes on from the step it was
 at: a question that waited for its answer is asked again.
 
+A step whose ``if_fails`` is ``go on`` does not fail the run when it fails:
+it gives ``failed`` and ``error``, and the run goes on. A run can give a
+value back ("Give back a value"), which ends it as finished: the trace
+keeps it as ``result``.
+
 The engine never writes a step's inputs or outputs to the log: they can hold
 anything the user's services know. They are kept in the trace only.
 """
@@ -56,6 +61,7 @@ from spanreed.interaction.errors import seconds_of
 from spanreed.interaction import engine as turns
 from spanreed.user import User
 from spanreed.workflows import expressions, model
+from spanreed.workflows.asking import AtAddress
 from spanreed.workflows.blocks import (
     Action,
     AskLoop,
@@ -108,6 +114,8 @@ _NO_MORE = object()
 
 # Why a run ended that lost its turn to talk, and one that got no answer.
 TOOK_OVER = "Another conversation took over."
+# Why a step of a run that a web address started cannot ask.
+NO_ONE_THERE = "Nobody is there to answer: the run was started from its web address."
 
 # How a step that asks waits for the user's turn, by its ``priority`` input.
 _PRIORITIES = {
@@ -186,6 +194,31 @@ class _Turn:
             if self._locked:
                 self._locked = False
                 self._lock.release()
+
+
+_MAY_FAIL: dict[type[Any], type[Any]] = {}
+
+
+def may_fail(output: type[Any]) -> type[Any]:
+    """Return what a step that goes on when it fails gives, for its outputs.
+
+    It has every output of ``output``, each ``None`` if the step failed,
+    and ``failed`` and ``error`` (see ``model.FAILED_OUTPUTS``).
+    """
+    if output not in _MAY_FAIL:
+        _MAY_FAIL[output] = _made_to_fail(output)
+    return _MAY_FAIL[output]
+
+
+def _made_to_fail(output: type[Any]) -> type[Any]:
+    """Make the class that ``may_fail`` returns."""
+    fields: list[tuple[str, Any, Any]] = [
+        (f.name, Any, dataclasses.field(default=None))
+        for f in dataclasses.fields(output)
+    ]
+    fields.append(("failed", bool, dataclasses.field(default=False)))
+    fields.append(("error", str, dataclasses.field(default="")))
+    return dataclasses.make_dataclass(f"{output.__name__}OrFailed", fields)
 
 
 def digest(workflow: Workflow) -> str:
@@ -402,7 +435,11 @@ class _Caller:
         if workflow is None or why_not is not None:
             raise ValueError(why_not)
         trace = await self._engine.run_called(
-            workflow, self._user, manual=self._manual, chain=self._chain
+            workflow,
+            self._user,
+            manual=self._manual,
+            chain=self._chain,
+            no_one_there=self._interaction.no_one_there,
         )
         if trace.get("talked"):
             self._interaction.note_talk()
@@ -412,7 +449,10 @@ class _Caller:
             # The conversation that both runs were in is gone.
             raise StopRun(trace["steps"][-1]["reason"], conversation_over=True)
         return Called(
-            name=workflow.name, status=trace["status"], outcome=outcome(trace)
+            name=workflow.name,
+            status=trace["status"],
+            outcome=outcome(trace),
+            result=trace.get("result"),
         )
 
 
@@ -788,6 +828,8 @@ class WorkflowEngine:
         chain: tuple[str, ...] = (),
         called_by: str | None = None,
         kept: dict[str, Any] | None = None,
+        no_one_there: str = "",
+        run_id: str | None = None,
     ) -> dict[str, Any]:
         """Run the steps of a workflow for one event, and return the trace.
 
@@ -796,17 +838,24 @@ class WorkflowEngine:
         one first, and ``called_by`` is the name of the last of them.
         ``kept`` is the place of a run by hand that goes on after a
         restart. A run that a trigger started looks for its place itself.
+
+        ``no_one_there`` says why nobody can answer a question of the run:
+        a step that asks fails with it. Such a run keeps no place, since
+        nobody waits for it after a restart. ``run_id`` is the id of the
+        run, for one who must know it before the run is over.
         """
         # A test is not worth going on with, and a run inside the step of
         # another run starts over with that step.
-        keeps = not test and called_by is None
+        keeps = not test and called_by is None and not no_one_there
         if keeps and not manual:
             kept = await self._cut_short(workflow, event)
         again = self._made_again(workflow, kept, event) if kept else None
         if again is not None:
             event = again.event
-        run = RunInfo(id=again.id if again else secrets.token_hex(6), manual=manual)
-        interaction = Interaction(user)
+        run = RunInfo(
+            id=again.id if again else run_id or secrets.token_hex(6), manual=manual
+        )
+        interaction = Interaction(user, no_one_there)
         ctx = StepContext(
             user=user,
             workflow_id=workflow.id,
@@ -829,6 +878,9 @@ class WorkflowEngine:
             "steps": [],
             "status": FINISHED,
         }
+        if no_one_there and called_by is None:
+            # Started from its web address: nobody waits in a conversation.
+            trace["at_address"] = True
         if called_by is not None:
             trace["called_by"] = called_by
         if test:
@@ -850,7 +902,7 @@ class WorkflowEngine:
                 trace,
                 event,
                 self._trigger_of(workflow).Event,
-                lambda step: cast(Action, self._registry.get(step.block)).Output,
+                self._output_of,
             )
         turn = _Turn(user.id, self._locks.setdefault(workflow.id, asyncio.Lock()))
         self._turns[run.id] = turn
@@ -871,13 +923,19 @@ class WorkflowEngine:
 
                 # Also before the first step: that one may be a question.
                 await keep_place()
-                trace["status"] = await self._run_steps(
+                status = await self._run_steps(
                     workflow.steps[len(trace["steps"]) :],
                     ctx,
                     context,
                     trace["steps"],
                     keep_place,
                 )
+                if ctx.result.given:
+                    # "Give back a value" ends the run as it was meant to.
+                    if status == STOPPED:
+                        status = FINISHED
+                    trace["result"] = ctx.result.value
+                trace["status"] = status
             except asyncio.CancelledError:
                 # A step turns the loss of the turn into its own end, so
                 # this is the run being cancelled, unless the turn was lost
@@ -1028,8 +1086,7 @@ class WorkflowEngine:
             for step, entry in zip(workflow.steps, entries):
                 if entry.get("id") != step.id or entry.get("status") != OK:
                     raise NotPlain("a step that is not done")
-                block = cast(Action, self._registry.get(step.block))
-                outputs[step.id] = make_again(block.Output, given.get(step.id))
+                outputs[step.id] = make_again(self._output_of(step), given.get(step.id))
         except (NotPlain, AttributeError):
             entries, outputs = [], {}
         picked_up = place.get("picked_up")
@@ -1234,8 +1291,42 @@ class WorkflowEngine:
                 f"Workflow {ctx.workflow_id}, run {ctx.run.id}:"
                 f" step {step.id} ({step.block}) failed."
             )
+        if step.if_fails == model.GO_ON:
+            self._may_have_failed(step, block, context, entry)
         entry["duration_ms"] = round((_monotonic() - started) * 1000)
         return entry
+
+    def _output_of(self, step: Step) -> type[Any]:
+        """Return the class of what a step gives to the steps after it."""
+        output = cast(Action, self._registry.get(step.block)).Output
+        return may_fail(output) if step.if_fails == model.GO_ON else output
+
+    @staticmethod
+    def _may_have_failed(
+        step: Step, block: Action, context: dict[str, Any], entry: dict[str, Any]
+    ) -> None:
+        """Give what a step that goes on when it fails gives, failed or not.
+
+        A step that failed is then done, and the run goes on: its entry
+        keeps the error, and says that the run went on.
+        """
+        shape = may_fail(block.Output)
+        if entry["status"] == FAILED:
+            entry["status"] = OK
+            entry["went_on"] = True
+            given = shape(failed=True, error=entry["error"])
+        elif entry["status"] == OK:
+            outputs = context[step.id]
+            given = shape(
+                **{
+                    f.name: getattr(outputs, f.name)
+                    for f in dataclasses.fields(block.Output)
+                }
+            )
+        else:
+            return
+        context[step.id] = given
+        entry["outputs"] = to_data(given)
 
     async def _run_rounds(
         self,
@@ -1478,14 +1569,21 @@ class WorkflowEngine:
     # -- from a step of another workflow -----------------------------------
 
     async def run_called(
-        self, workflow: Workflow, user: User, *, manual: bool, chain: tuple[str, ...]
+        self,
+        workflow: Workflow,
+        user: User,
+        *,
+        manual: bool,
+        chain: tuple[str, ...],
+        no_one_there: str = "",
     ) -> dict[str, Any]:
         """Run a workflow because a step of another one asked, and return the trace.
 
         The run is for an event that the trigger makes without asking, as
         for a run by hand. It happens in the task of the step, so in its
         conversation, and it is not tried again if it fails: the step
-        fails, and its own run is.
+        fails, and its own run is. ``no_one_there`` is that of the run of
+        the step: see ``_run``.
         """
         trigger = self._trigger_of(workflow)
         params = from_data(trigger.Params, workflow.trigger.params)
@@ -1511,6 +1609,7 @@ class WorkflowEngine:
                 attempt=1,
                 chain=chain,
                 called_by=caller.name if caller is not None else "another workflow",
+                no_one_there=no_one_there,
             )
         except TimeoutError:
             raise RuntimeError(
@@ -1595,6 +1694,61 @@ class WorkflowEngine:
             # meant to. There is nothing to add to that.
             return
         await bot.send_message(self._summary(workflow, traces), parse_html=False)
+
+    # -- from its web address -----------------------------------------------
+
+    def at_address(self, workflow: Workflow) -> bool:
+        """Return whether a workflow is started from its web address."""
+        return isinstance(self._registry.get(workflow.trigger.block), AtAddress)
+
+    async def run_at_address(
+        self,
+        workflow: Workflow,
+        user: User,
+        inputs: dict[str, Any],
+        run_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Run a workflow because its web address was called, and return the trace.
+
+        ``inputs`` are the values the run is started with, checked with
+        ``checked_inputs``. Nobody is there to answer: a step that asks
+        fails, and nobody is told how the run went. The run is not tried
+        again if it fails, and it does not go on after a restart: the one
+        who called gets no answer then, and can call again.
+
+        Raise ``ValueError`` if the workflow cannot run now.
+        """
+        why_not = self._why_not_at_address(workflow)
+        if why_not:
+            raise ValueError(why_not)
+        trigger = self._trigger_of(workflow)
+        params = from_data(trigger.Params, workflow.trigger.params)
+        inputs = checked_inputs(trigger.declared_inputs(params), inputs)
+        events = await trigger.manual_events(
+            self._trigger_context(workflow, user, inputs), params, NoQuestion()
+        )
+        if not events:
+            raise ValueError(f"“{workflow.name}” has nothing to run for.")
+        return await self._run(
+            workflow,
+            user,
+            events[0],
+            manual=True,
+            attempt=1,
+            no_one_there=NO_ONE_THERE,
+            run_id=run_id,
+        )
+
+    def _why_not_at_address(self, workflow: Workflow) -> str:
+        """Return why a workflow cannot be run from its web address now, if so."""
+        if not self.at_address(workflow):
+            return f"“{workflow.name}” is not started from its web address."
+        if not workflow.enabled:
+            return f"“{workflow.name}” is off."
+        found = self.problems(workflow)
+        if found:
+            return f"“{workflow.name}” cannot run. {found[0]}"
+        return ""
 
     # -- trying a workflow out ----------------------------------------------
 

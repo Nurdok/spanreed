@@ -35,13 +35,13 @@ from spanreed.interaction.web_surface import SURFACE_NAME, WebSurface, read_inbo
 from spanreed.plugin import Plugin
 from spanreed.plugins.workflows import WorkflowsPlugin
 from spanreed.user import User
-from spanreed.web import agent_tokens, auth, google_auth, oauth, push
+from spanreed.web import agent_tokens, auth, google_auth, oauth, push, webhooks
 from spanreed.workflows import editing as workflow_editing
 from spanreed.workflows import conditions as workflow_conditions
 from spanreed.workflows import sharing as workflow_sharing
 from spanreed.workflows import views as workflow_views
 from spanreed.workflows.blocks import Trigger as WorkflowTrigger
-from spanreed.workflows.engine import WorkflowEngine
+from spanreed.workflows.engine import WorkflowEngine, outcome
 from spanreed.workflows.model import TriggerSpec, Workflow, new_workflow_id
 from spanreed.workflows.recipes import all_recipes
 
@@ -770,7 +770,7 @@ async def _own_workflow(
 
 async def _workflow_detail(wf_engine: WorkflowEngine, workflow: Workflow) -> Any:
     runs = await wf_engine.store.recent_runs(workflow.id, 1)
-    return workflow_views.detail(
+    shown = workflow_views.detail(
         wf_engine,
         workflow,
         runs[0] if runs else None,
@@ -778,6 +778,27 @@ async def _workflow_detail(wf_engine: WorkflowEngine, workflow: Workflow) -> Any
         test_events=await wf_engine.test_events(workflow),
         remembers=await wf_engine.store.memory(workflow.id).shown(),
     )
+    shown["webhook"] = await _webhook_shown(wf_engine, workflow)
+    return shown
+
+
+async def _webhook_shown(
+    wf_engine: WorkflowEngine, workflow: Workflow
+) -> dict[str, Any] | None:
+    """Return the web address of a workflow for its page, without its token.
+
+    ``None`` for a workflow that is not started from its web address.
+    """
+    if not wf_engine.at_address(workflow):
+        return None
+    hook = await webhooks.of_workflow(workflow.id)
+    if hook is None:
+        return {"address": None, "has_token": False, "token_created": ""}
+    return {
+        "address": hook.address,
+        "has_token": hook.has_token,
+        "token_created": hook.token_created,
+    }
 
 
 @blueprint.get("/api/workflows")
@@ -952,6 +973,7 @@ async def delete_workflow(workflow_id: str) -> Any:
         return found
     wf_engine, workflow = found
     await wf_engine.delete(workflow)
+    await webhooks.forget(workflow.id)
     _logger.info(f"User {workflow.user_id} deleted workflow {workflow.id}")
     return jsonify({"deleted": workflow.id})
 
@@ -1208,6 +1230,176 @@ async def run_workflow(workflow_id: str) -> Any:
         workflow.command_text,
     )
     return jsonify({"ok": True, "flow_id": flow_id})
+
+
+@blueprint.post("/api/workflows/<workflow_id>/webhook")
+@api_auth
+async def make_webhook_token(workflow_id: str) -> Any:
+    """Make a token for the web address of a workflow, and show it once.
+
+    A token the workflow had stops working. The address stays the same.
+    """
+    found = await _own_workflow(workflow_id)
+    if not isinstance(found[1], Workflow):
+        return found
+    wf_engine, workflow = found
+    if not wf_engine.at_address(workflow):
+        return (
+            jsonify({"error": "This workflow is not started from its web address."}),
+            400,
+        )
+    hook, token = await webhooks.make_token(workflow.id, workflow.user_id)
+    _logger.info(f"User {workflow.user_id} made a token for workflow {workflow.id}")
+    return _no_store(
+        jsonify({"address": hook.address, "token": token, "has_token": True})
+    )
+
+
+@blueprint.delete("/api/workflows/<workflow_id>/webhook")
+@api_auth
+async def revoke_webhook_token(workflow_id: str) -> Any:
+    """Stop the token of a workflow's web address. The address stays."""
+    found = await _own_workflow(workflow_id)
+    if not isinstance(found[1], Workflow):
+        return found
+    _, workflow = found
+    revoked = await webhooks.revoke(workflow.id)
+    if revoked:
+        _logger.info(
+            f"User {workflow.user_id} revoked the token of workflow {workflow.id}"
+        )
+    return jsonify({"revoked": revoked, "has_token": False})
+
+
+# ---------------------------------------------------------------------------
+# Web addresses of workflows: how a device runs one by itself
+# ---------------------------------------------------------------------------
+
+# How long a call waits for its run, unless it asks for another time.
+HOOK_WAIT_S = 20.0
+MOST_HOOK_WAIT_S = 60.0
+MAX_HOOK_BODY = 100_000
+# Calls that run the workflow of an address, and calls with a wrong token
+# from one client, in a minute.
+HOOK_CALLS = webhooks.Limit(30)
+HOOK_FAILED_CHECKS = webhooks.Limit(10)
+# Runs that went on after their call was answered, so they are not lost.
+_hook_runs: set[asyncio.Task[Any]] = set()
+
+
+def _hook_error(text: str, status: int) -> tuple[Response, int]:
+    return _no_store(jsonify({"error": text})), status
+
+
+def _client() -> str:
+    """Return who calls: the address that nginx says, if it says one."""
+    remote = request.remote_addr or ""
+    if remote in ("127.0.0.1", "::1"):
+        return request.headers.get("X-Real-IP", remote)
+    return remote
+
+
+def _too_many(limit: webhooks.Limit, key: str) -> tuple[Response, int]:
+    response, status = _hook_error("Too many calls. Try again later.", 429)
+    response.headers["Retry-After"] = str(limit.wait_s(key))
+    return response, status
+
+
+@blueprint.route(
+    "/hooks/<hook_id>", methods=["GET", "HEAD", "PUT", "PATCH", "DELETE", "POST"]
+)
+async def call_webhook(hook_id: str) -> Any:
+    """Run a workflow because its web address was called, and say how it went.
+
+    The call carries the token of the address (``Authorization: Bearer …``)
+    and, as JSON, ``{"inputs": {...}}`` with the values the workflow
+    declares, and ``wait``, the seconds to wait for the run (at most 60).
+    The answer is ``status``, ``outcome`` and ``result``, what the run gave
+    back. A run that takes longer goes on: the answer is 202, with its id.
+
+    Neither the token nor the body is written to the log.
+    """
+    if request.method != "POST":
+        response, status = _hook_error("Only POST runs the workflow.", 405)
+        response.headers["Allow"] = "POST"
+        return response, status
+    client = _client()
+    if HOOK_FAILED_CHECKS.reached(client):
+        return _too_many(HOOK_FAILED_CHECKS, client)
+    kind, _, token = request.headers.get("Authorization", "").partition(" ")
+    hook = await webhooks.checked(
+        hook_id, token.strip() if kind.lower() == "bearer" else None
+    )
+    if hook is None:
+        HOOK_FAILED_CHECKS.count(client)
+        response, status = _hook_error("The address or its token is wrong.", 401)
+        response.headers["WWW-Authenticate"] = 'Bearer realm="Spanreed"'
+        return response, status
+    if HOOK_CALLS.reached(hook.id):
+        return _too_many(HOOK_CALLS, hook.id)
+    HOOK_CALLS.count(hook.id)
+
+    wf_engine = await _workflow_engine()
+    if wf_engine is None:
+        return _hook_error("Workflows are not running yet.", 503)
+    workflow = await wf_engine.store.get(hook.workflow_id)
+    if workflow is None or workflow.user_id != hook.user_id:
+        return _hook_error("The address or its token is wrong.", 401)
+    if not workflow.enabled:
+        return _hook_error(f"“{workflow.name}” is off.", 409)
+    if not wf_engine.at_address(workflow) or wf_engine.problems(workflow):
+        return _hook_error(f"“{workflow.name}” cannot run from its address.", 409)
+
+    if len(await request.get_data()) > MAX_HOOK_BODY:
+        return _hook_error("The body is too large.", 413)
+    body = await request.get_json(silent=True, force=True)
+    if body is None and await request.get_data():
+        return _hook_error("The body is no JSON.", 400)
+    body = body if body is not None else {}
+    if not isinstance(body, dict):
+        return _hook_error("The body is no JSON object.", 400)
+    wait = body.get("wait", HOOK_WAIT_S)
+    if (
+        isinstance(wait, bool)
+        or not isinstance(wait, (int, float))
+        or not 0 < wait <= MOST_HOOK_WAIT_S
+    ):
+        return _hook_error(
+            f"“wait” is a number of seconds, at most {MOST_HOOK_WAIT_S:g}.", 400
+        )
+    try:
+        inputs = wf_engine.checked_inputs(workflow, body.get("inputs", {}))
+    except ValueError as e:
+        return _hook_error(str(e), 400)
+
+    user = await User.find_by_id(hook.user_id)
+    run_id = uuid.uuid4().hex[:12]
+    run = asyncio.create_task(
+        wf_engine.run_at_address(workflow, user, inputs, run_id),
+        name=f"webhook-{workflow.id}",
+    )
+    _hook_runs.add(run)
+    run.add_done_callback(_hook_runs.discard)
+    done, _ = await asyncio.wait({run}, timeout=float(wait))
+    if not done:
+        return _no_store(jsonify({"status": "running", "run_id": run_id})), 202
+    try:
+        trace = run.result()
+    except ValueError as e:
+        return _hook_error(str(e), 409)
+    except Exception:
+        _logger.exception(f"Workflow {workflow.id} could not run from its address.")
+        return _hook_error("The run could not start.", 500)
+    return _no_store(
+        jsonify(
+            {
+                "status": trace["status"],
+                "outcome": outcome(trace),
+                "result": trace.get("result"),
+                "run_id": run_id,
+            }
+        )
+    )
 
 
 @blueprint.get("/api/documents/<document_id>")

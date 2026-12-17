@@ -111,6 +111,21 @@ inputs takes none, so it runs exactly as it is written. This is what lets a
 change to your notes go through a workflow made for that one change: the
 agent picks among what the workflow offers, and cannot write anything else.
 
+A workflow can [give back a value](workflows.md#give-back-a-value) with the
+block `core.return`. `run_workflow` then answers with it as `result`, and
+`list_runs` shows each run's `result`. A run that gave back nothing has
+`result: null`.
+
+For a workflow that starts [from its web address](workflows.md#a-device-runs-a-workflow)
+(`core.webhook`), `get_workflow` shows `webhook`: the address, and
+`has_token`, whether a token is set. It never shows the token, and an agent
+cannot make or revoke one: that is done on the workflow's page. An agent can
+still start such a workflow with `run_workflow`, as **Run now** does.
+
+A step can have `"if_fails": "go on"`, so the run
+[goes on when that step fails](workflows.md#go-on-if-a-step-fails), with its
+outputs `failed` and `error`.
+
 ## The protocol
 
 The server keeps nothing between two requests. An agent sends a JSON-RPC

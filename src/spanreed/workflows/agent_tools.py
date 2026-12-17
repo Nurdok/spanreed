@@ -25,6 +25,7 @@ from typing import Any
 from spanreed import config_form
 from spanreed.plugin import Plugin
 from spanreed.user import User
+from spanreed.web import webhooks
 from spanreed.workflows import sharing
 from spanreed.workflows.blocks import Action, Block, Trigger
 from spanreed.workflows.engine import WorkflowEngine, outcome
@@ -65,8 +66,17 @@ say what is wrong: fix that and call again.
 the person wants it running.
 - run_workflow starts a workflow that can be started by hand. What it asks \
 goes to the person, not to you.
-- A workflow with the trigger core.command or core.called can declare inputs \
-in the trigger's params: {"inputs": [{"name": "supplement", "type": "text", \
+- core.return ("Give back a value") ends the run as finished and gives a \
+value back: run_workflow and list_runs show it as "result", and \
+core.call-workflow gives it as its output "result".
+- A step with "if_fails": "go on" does not fail the run when it fails: it \
+gives "failed" (bool) and "error" (text), and the run goes on.
+- A workflow with the trigger core.webhook ("When its web address is \
+called") runs when a device calls its web address with its token; the \
+person makes the token on the workflow's page. Such a run cannot ask: a step \
+that asks fails. It is also a command.
+- A workflow with the trigger core.command, core.webhook or core.called can \
+declare inputs in the trigger's params: {"inputs": [{"name": "supplement", "type": "text", \
 "required": true, "allowed": ["creatine", "vitamin_d"]}]}. The types are \
 text, number and bool; an optional input can have a "default". Steps read a \
 value as "{{ trigger.inputs.supplement }}". run_workflow takes "inputs", a \
@@ -125,6 +135,8 @@ def _run_summary(trace: dict[str, Any]) -> dict[str, Any]:
         "status": trace["status"],
         "outcome": outcome(trace),
         "manual": trace["manual"],
+        # What the run gave back with core.return: null if it gave nothing.
+        "result": trace.get("result"),
     }
 
 
@@ -139,6 +151,23 @@ async def _shown(engine: WorkflowEngine, workflow: Workflow) -> dict[str, Any]:
         "inputs": [entry.shown() for entry in engine.declared_inputs(workflow)],
         "last_run": _run_summary(runs[0]) if runs else None,
         "workflow": sharing.exported(workflow, engine.registry),
+        **(
+            {"webhook": await _webhook(workflow)} if engine.at_address(workflow) else {}
+        ),
+    }
+
+
+async def _webhook(workflow: Workflow) -> dict[str, Any]:
+    """Return the web address of a workflow, and whether it has a token.
+
+    Never the token: only the person sees it, once, on the workflow's page.
+    """
+    hook = await webhooks.of_workflow(workflow.id)
+    return {
+        "address": hook.address if hook else None,
+        "has_token": bool(hook and hook.has_token),
+        "note": "The person makes, rotates and revokes the token on the "
+        "workflow's page. A POST to the address with the token runs it.",
     }
 
 
@@ -456,7 +485,8 @@ async def _run_workflow(
     if not engine.can_run_by_hand(workflow):
         raise ToolError(
             "This workflow cannot be started by hand: its trigger starts it. "
-            "A workflow with the trigger core.command or core.called can."
+            "A workflow with the trigger core.command, core.webhook or "
+            "core.called can."
         )
     wait = args.get("wait_seconds", RUN_WAIT_S)
     if isinstance(wait, bool) or not isinstance(wait, (int, float)) or wait < 0:
