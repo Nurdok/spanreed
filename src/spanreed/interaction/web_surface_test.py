@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 from collections.abc import Iterator
 from unittest.mock import AsyncMock, patch
 
@@ -8,9 +9,12 @@ import pytest
 from spanreed.interaction import engine
 from spanreed.interaction.engine import PromptKind
 from spanreed.interaction.surface import Content, PromptSpec, SurfaceScope
+from spanreed.interaction import web_surface
 from spanreed.interaction.web_surface import (
     WebSurface,
     choice_rows,
+    history_key,
+    read_history,
     read_inbox,
 )
 from spanreed.web import push
@@ -28,6 +32,14 @@ def push_store() -> Iterator[FakeRedis]:
     """Give push subscriptions an empty Redis: no browser is subscribed."""
     fake = FakeRedis()
     with patch("spanreed.web.push.redis_api", new=fake):
+        yield fake
+
+
+@pytest.fixture(autouse=True)
+def chat_store() -> Iterator[FakeRedis]:
+    """Give the chat history an empty Redis of its own."""
+    fake = FakeRedis()
+    with patch("spanreed.interaction.web_surface.redis_api", new=fake):
         yield fake
 
 
@@ -155,6 +167,78 @@ def test_notify_is_durable_in_the_inbox() -> None:
 
     with patch("spanreed.interaction.web_surface.redis_api", new=fake):
         asyncio.run(run())
+
+
+def test_the_chat_is_kept_in_the_history_and_outlives_a_restart(
+    chat_store: FakeRedis,
+) -> None:
+    user = mock_user_find_by_id(USER_ID)
+
+    async def run() -> None:
+        before = WebSurface()
+        before.flow_started(USER_ID, "f1", "Weigh in")
+        await before.send_message(user, Content("What do you weigh?"))
+        before.record_answer(USER_ID, "i1", "80", None)
+        before.flow_finished(USER_ID, "f1")
+        await _settle()
+
+        # The server restarts: a new surface has an empty feed.
+        after = WebSurface()
+        assert after.recent_events(USER_ID) == []
+        kept = await read_history(USER_ID)
+        assert [
+            (e["type"], e.get("text") or e.get("html") or e.get("title")) for e in kept
+        ] == [
+            ("flow-started", "Weigh in"),
+            ("message", "What do you weigh?"),
+            ("answer", "80"),
+            ("flow-finished", None),
+        ]
+        assert all(event["stored"] for event in kept)
+
+        # What the live feed holds is left out, so the page shows it once.
+        await after.send_message(user, Content("Hello again"))
+        await _settle()
+        first_live = after.recent_events(USER_ID)[0]["ts"]
+        assert len(await read_history(USER_ID, before=first_live)) == 4
+        assert len(await read_history(USER_ID)) == 5
+
+    asyncio.run(run())
+
+
+def test_the_chat_history_drops_what_is_older_than_a_week(
+    chat_store: FakeRedis,
+) -> None:
+    surface = WebSurface()
+    user = mock_user_find_by_id(USER_ID)
+    week = web_surface.HISTORY_KEPT_FOR.total_seconds()
+    old = {"seq": 1, "ts": time.time() - week - 60, "type": "answer", "text": "old"}
+    chat_store.lists[history_key(USER_ID)] = [json.dumps(old)]
+
+    async def run() -> None:
+        await surface.send_message(user, Content("new"))
+        await _settle()
+        kept = await read_history(USER_ID)
+        assert [event["html"] for event in kept] == ["new"]
+        assert len(chat_store.lists[history_key(USER_ID)]) == 1
+        assert chat_store.expirations[history_key(USER_ID)] > week
+
+    asyncio.run(run())
+
+
+def test_a_failing_history_does_not_fail_the_message(
+    chat_store: FakeRedis,
+) -> None:
+    surface = WebSurface()
+    user = mock_user_find_by_id(USER_ID)
+
+    async def run() -> None:
+        with patch.object(chat_store, "rpush", AsyncMock(side_effect=OSError)):
+            await surface.send_message(user, Content("still shown"))
+            await _settle()
+        assert surface.recent_events(USER_ID)[-1]["html"] == "still shown"
+
+    asyncio.run(run())
 
 
 # ---------------------------------------------------------------------------

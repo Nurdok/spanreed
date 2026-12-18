@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import dataclasses
 import json
+import time
 from collections.abc import AsyncIterator
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -12,7 +13,7 @@ from spanreed.interaction import commands, engine
 from spanreed.interaction.api import UserInteractionApi
 from spanreed.interaction.commands import PluginCommand
 from spanreed.interaction.surface import Content
-from spanreed.interaction.web_surface import WebSurface
+from spanreed.interaction.web_surface import WebSurface, history_key
 from spanreed.test_utils import FakeRedis, mock_user_find_by_id
 from spanreed.web import auth, routes
 
@@ -147,6 +148,28 @@ def test_state_lists_only_the_users_commands() -> None:
                 "/app/api/commands/other.hidden/run", headers=H
             )
             assert response.status_code == 404
+
+    asyncio.run(run())
+
+
+def test_state_gives_the_chat_history_that_the_live_feed_lacks() -> None:
+    async def run() -> None:
+        async with _app() as (client, fake, _):
+            await _login(client)
+            earlier = {"seq": 7, "ts": time.time() - 3600, "type": "answer"}
+            fake.lists[history_key(USER_ID)] = [json.dumps({**earlier, "text": "hi"})]
+
+            state = await (await client.get("/app/api/state")).get_json()
+            assert [e["text"] for e in state["history"]] == ["hi"]
+            assert state["events"] == []
+
+            surface = routes.get_web_surface()
+            surface.record_answer(USER_ID, "i1", "now", None)
+            await asyncio.sleep(0.05)
+            state = await (await client.get("/app/api/state")).get_json()
+            # What the feed shows is not given twice.
+            assert [e["text"] for e in state["history"]] == ["hi"]
+            assert [e["text"] for e in state["events"]] == ["now"]
 
     asyncio.run(run())
 

@@ -170,6 +170,20 @@ class FakeRedis:
         lst = self.lists.get(key, [])
         return lst.pop(0) if lst else None
 
+    async def rpop(self, key: str) -> Any | None:
+        lst = self.lists.get(key, [])
+        return lst.pop() if lst else None
+
+    async def llen(self, key: str) -> int:
+        return len(self.lists.get(key, []))
+
+    async def lindex(self, key: str, index: int) -> Any | None:
+        lst = self.lists.get(key, [])
+        try:
+            return lst[index]
+        except IndexError:
+            return None
+
     async def ltrim(self, key: str, start: int, end: int) -> bool:
         lst = self.lists.get(key, [])
         # end == -1 means "through the tail" (Redis semantics); Python's

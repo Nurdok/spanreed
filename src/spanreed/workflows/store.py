@@ -15,8 +15,9 @@ Keys:
 - ``workflows:workflow:{id}:places``    hash of how far each run that is
   not over got, by the id of the run, for a run to go on after a restart
 
-A workflow keeps the traces of its last ``RUNS_KEPT`` runs. They are dropped
-``RUNS_TTL`` after the last run.
+A workflow keeps the traces of its runs of the last ``RUNS_KEPT_FOR``, and
+always those of its last ``RUNS_KEPT_AT_LEAST`` runs, but never more than
+``RUNS_KEPT_AT_MOST``. They are all dropped ``RUNS_TTL`` after the last run.
 """
 
 from __future__ import annotations
@@ -26,14 +27,19 @@ import contextlib
 import datetime
 import json
 import secrets
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
 from typing import Any
 
 from spanreed.storage import redis_api
 from spanreed.workflows.blocks import Remembered
 from spanreed.workflows.model import Workflow
 
-RUNS_KEPT = 100
+RUNS_KEPT_FOR = datetime.timedelta(days=7)
+RUNS_KEPT_AT_LEAST = 100
+# Once a minute for a week is 10,080 runs. A trace is a few kilobytes.
+RUNS_KEPT_AT_MOST = 10_000
+# How many traces are read from Redis at a time when looking through them.
+_RUNS_READ_AT_ONCE = 200
 # The name under which a workflow that took the place of a plugin remembers
 # that it was given what the plugin knew. It is the engine's own note, so
 # it is not shown with what the workflow remembers.
@@ -43,6 +49,23 @@ RUNS_TTL = datetime.timedelta(days=30)
 
 def _text(value: Any) -> str:
     return value.decode("utf-8") if isinstance(value, bytes) else str(value)
+
+
+def _when(value: Any) -> datetime.datetime | None:
+    """Return a time from ISO text, in UTC if it has no offset, or ``None``."""
+    if not isinstance(value, str):
+        return None
+    try:
+        when = datetime.datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=datetime.timezone.utc)
+    return when
+
+
+def _started(trace: dict[str, Any]) -> datetime.datetime | None:
+    return _when(trace.get("started_at"))
 
 
 def _user_key(user_id: int) -> str:
@@ -260,11 +283,31 @@ class WorkflowStore:
         return WorkflowQueue(workflow_id)
 
     async def add_run(self, workflow_id: str, trace: dict[str, Any]) -> None:
-        """Keep the trace of a run that is over."""
+        """Keep the trace of a run that is over, and drop the runs too old to keep."""
         key = f"{_workflow_key(workflow_id)}:runs"
         await redis_api.lpush(key, json.dumps(trace))
-        await redis_api.ltrim(key, 0, RUNS_KEPT - 1)
+        await redis_api.ltrim(key, 0, RUNS_KEPT_AT_MOST - 1)
+        await self._drop_old_runs(key)
         await redis_api.expire(key, int(RUNS_TTL.total_seconds()))
+
+    async def _drop_old_runs(self, key: str) -> None:
+        """Drop the oldest runs, from the end, while they are too old to keep.
+
+        The list is newest first, so the oldest are at its end. A trace that
+        cannot be read counts as too old.
+        """
+        cutoff = datetime.datetime.now(datetime.timezone.utc) - RUNS_KEPT_FOR
+        while await redis_api.llen(key) > RUNS_KEPT_AT_LEAST:
+            raw = await redis_api.lindex(key, -1)
+            if raw is None:
+                return
+            try:
+                started = _started(json.loads(_text(raw)))
+            except ValueError:
+                started = None
+            if started is not None and started >= cutoff:
+                return
+            await redis_api.rpop(key)
 
     async def keep_place(
         self, workflow_id: str, run_id: str, place: dict[str, Any]
@@ -319,6 +362,57 @@ class WorkflowStore:
         return [
             json.loads(_text(raw)) for raw in await redis_api.lrange(key, 0, limit - 1)
         ]
+
+    async def _all_runs(self, workflow_id: str) -> AsyncIterator[dict[str, Any]]:
+        """Go through the kept traces of a workflow, newest first."""
+        key = f"{_workflow_key(workflow_id)}:runs"
+        start = 0
+        while True:
+            chunk = await redis_api.lrange(key, start, start + _RUNS_READ_AT_ONCE - 1)
+            for raw in chunk:
+                try:
+                    trace = json.loads(_text(raw))
+                except ValueError:
+                    continue
+                if isinstance(trace, dict):
+                    yield trace
+            if len(chunk) < _RUNS_READ_AT_ONCE:
+                return
+            start += _RUNS_READ_AT_ONCE
+
+    async def runs(
+        self,
+        workflow_id: str,
+        limit: int,
+        since: datetime.datetime | None = None,
+        before: datetime.datetime | None = None,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Return kept traces of a workflow, newest first, and whether there are more.
+
+        Only runs that started at ``since`` or later and before ``before``
+        are given, at most ``limit`` of them. Both times must have a time
+        zone.
+        """
+        found: list[dict[str, Any]] = []
+        async for trace in self._all_runs(workflow_id):
+            started = _started(trace)
+            if started is None:
+                continue
+            if since is not None and started < since:
+                continue
+            if before is not None and started >= before:
+                continue
+            if len(found) == limit:
+                return found, True
+            found.append(trace)
+        return found, False
+
+    async def find_run(self, workflow_id: str, run_id: str) -> dict[str, Any] | None:
+        """Return the trace of one kept run of a workflow, or ``None``."""
+        async for trace in self._all_runs(workflow_id):
+            if trace.get("id") == run_id:
+                return trace
+        return None
 
 
 async def emit(user_id: int, block_id: str, keys: Iterable[str]) -> None:

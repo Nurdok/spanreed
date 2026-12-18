@@ -623,3 +623,69 @@ def test_an_agent_runs_a_workflow_and_reads_how_it_went() -> None:
             )
 
     asyncio.run(run())
+
+
+def test_an_agent_reaches_older_runs_by_time_and_pages() -> None:
+    async def run() -> None:
+        async with _mcp_app() as (client, engine, headers):
+            mine = await _install(engine)
+            # One run an hour from 00:00 to 23:00 on Dec 10, oldest first.
+            for hour in range(24):
+                await engine.store.add_run(
+                    mine.id,
+                    {
+                        "id": f"h{hour:02}",
+                        "started_at": f"2026-12-10T{hour:02}:00:00+00:00",
+                        "status": "finished",
+                        "manual": False,
+                        "steps": [],
+                    },
+                )
+
+            listed = await _ok(client, headers, "list_runs", id=mine.id, limit=5)
+            assert [r["id"] for r in listed["runs"]] == [
+                "h23",
+                "h22",
+                "h21",
+                "h20",
+                "h19",
+            ]
+            assert listed["more"] is True
+            assert "before=2026-12-10T19:00:00+00:00" in listed["note"]
+
+            older = await _ok(
+                client,
+                headers,
+                "list_runs",
+                id=mine.id,
+                before=listed["runs"][-1]["started_at"],
+                limit=2,
+            )
+            assert [r["id"] for r in older["runs"]] == ["h18", "h17"]
+
+            # A time with an offset, and a date alone, which is midnight UTC.
+            span = await _ok(
+                client,
+                headers,
+                "list_runs",
+                id=mine.id,
+                since="2026-12-10T08:00:00+02:00",
+                before="2026-12-10T09:00:00",
+            )
+            assert [r["id"] for r in span["runs"]] == ["h08", "h07", "h06"]
+            assert span["more"] is False and "note" not in span
+            day = await _ok(
+                client, headers, "list_runs", id=mine.id, since="2026-12-11"
+            )
+            assert day["runs"] == []
+
+            got = await _ok(client, headers, "get_run", id=mine.id, run_id="h00")
+            assert got["run"]["id"] == "h00"
+
+            text = await _refused(
+                client, headers, "list_runs", id=mine.id, since="Tuesday"
+            )
+            assert "not a date or a time" in text
+            await _refused(client, headers, "list_runs", id=mine.id, limit=0)
+
+    asyncio.run(run())

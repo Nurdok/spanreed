@@ -230,6 +230,7 @@
   .out-t { font-size: 11.5px; color: var(--muted); }
   .out-d { font-size: 12px; line-height: 1.35; color: var(--muted); overflow-wrap: anywhere; }
   .runs { display: flex; flex-direction: column; gap: 8px; max-width: 760px; }
+  .runs .more-runs { align-self: center; }
   details.run { background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
   details.run summary { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 9px 12px; cursor: pointer; list-style: none; }
   details.run summary::-webkit-details-marker { display: none; }
@@ -499,6 +500,9 @@ function apply(ev) {
     case "delete": { const b = bubbles.get(ev.id); if (b) { b.remove(); bubbles.delete(ev.id); } break; }
     case "document": {
       const b = addBubble("", "", ev.id);
+      // A file from the chat history may be gone: the server keeps the last
+      // few, and only until it restarts. Its name stays.
+      if (ev.stored) { b.textContent = "📎 " + ev.name; break; }
       const a = el("a", "", "📎 " + ev.name);
       a.href = "/app/api/documents/" + encodeURIComponent(ev.id);
       b.append(a);
@@ -787,11 +791,14 @@ async function loadState() {
   commands = s.commands; renderCommands();
   $("log").replaceChildren(); bubbles.clear();
   openPrompt = null;
-  if (!s.events.length) {
+  const history = s.history || [];
+  if (!s.events.length && !history.length) {
     $("log").append(el("p", "empty",
       "Pick a command from the list. Its questions and messages show up here, " +
       "without going through Telegram."));
   }
+  // The chat of the last 7 days, then what happened since the page's feed began.
+  for (const ev of history) apply(ev);
   for (const ev of s.events) apply(ev);
   openPrompt = s.open_prompt; activeFlowId = s.active_flow_id; seq = s.seq;
   renderDock(); scrollDown();
@@ -2226,25 +2233,42 @@ function renderTrace(run, d) {
   return trace;
 }
 
+function runItem(run, d) {
+  const item = el("details", "run"), sum = el("summary");
+  const how = (run.test ? "Test" : run.called_by ? "Run by “" + run.called_by + "”" : run.at_address ? "From its web address"
+               : run.manual ? "By hand" : "By itself") +
+              (run.attempt > 1 ? ", try " + run.attempt : "") +
+              (run.picked_up ? ", went on after a restart" : "");
+  sum.append(el("span", "dot " + runDot(run)), el("span", "run-when", when(run.started_at)),
+             el("span", "run-how", how), el("span", "run-out", run.outcome));
+  item.append(sum, renderTrace(run, d));
+  return item;
+}
+
 async function renderHistory(d, body) {
   body.replaceChildren(el("p", "sys", "Loading…"));
   const res = await api("workflows/" + encodeURIComponent(d.id) + "/runs");
   if (currentWorkflow !== d.id || workflowTab !== "history") return;
   if (!res.ok) { body.replaceChildren(el("p", "sys err", "Could not load the runs.")); return; }
-  const runs = (await res.json()).runs;
-  if (!runs.length) { body.replaceChildren(el("p", "sys", "This workflow has not run yet.")); return; }
+  const page = await res.json();
+  if (!page.runs.length) { body.replaceChildren(el("p", "sys", "This workflow has not run yet.")); return; }
   const list = el("div", "runs");
-  for (const run of runs) {
-    const item = el("details", "run"), sum = el("summary");
-    const how = (run.test ? "Test" : run.called_by ? "Run by “" + run.called_by + "”" : run.at_address ? "From its web address"
-                 : run.manual ? "By hand" : "By itself") +
-                (run.attempt > 1 ? ", try " + run.attempt : "") +
-                (run.picked_up ? ", went on after a restart" : "");
-    sum.append(el("span", "dot " + runDot(run)), el("span", "run-when", when(run.started_at)),
-               el("span", "run-how", how), el("span", "run-out", run.outcome));
-    item.append(sum, renderTrace(run, d));
-    list.append(item);
-  }
+  // The runs of the last 7 days are kept: a page at a time, older on demand.
+  const add = (page) => {
+    for (const run of page.runs) list.append(runItem(run, d));
+    if (!page.more || !page.runs.length) return;
+    const older = el("button", "more-runs", "Show older runs");
+    const oldest = page.runs[page.runs.length - 1].started_at;
+    older.onclick = async () => {
+      older.disabled = true; older.textContent = "Loading…";
+      const res = await api("workflows/" + encodeURIComponent(d.id) + "/runs?before=" + encodeURIComponent(oldest));
+      if (!res.ok) { older.disabled = false; older.textContent = "Could not load them. Try again"; return; }
+      older.remove();
+      add(await res.json());
+    };
+    list.append(older);
+  };
+  add(page);
   body.replaceChildren(list);
 }
 
