@@ -282,6 +282,7 @@ A step cannot have an id that templates read as something else: `if`, `not`,
 | `obsidian.create-daily-note` Create daily note | action | Obsidian |
 | `obsidian.find-daily-note` Find daily note | action | Obsidian |
 | `obsidian.query-dataview` Query Dataview | action | Obsidian |
+| `obsidian.run-script` Run vault script | action | Obsidian |
 | `obsidian.get-note-property` Get note property | action | Obsidian |
 | `obsidian.set-note-properties` Set note properties | action | Obsidian |
 | `obsidian.add-to-list-property` Add to list property | action | Obsidian |
@@ -851,6 +852,46 @@ and this one added. It is called "Name scans", not "Scan Processing", so
 "Kill time" does not run it until its **Run** list names it. It does the
 work of Timekiller's "Process a scan", which stays as it is; the two keep
 their own lists of skipped scans.
+
+### A script from the vault
+
+**Run vault script** (`obsidian.run-script`) is for values that a Dataview
+query cannot work out: a sum over many days, a value that carries from one
+day to the next, the text under a heading. It runs a JavaScript file from
+the vault in Obsidian, and gives back what the script returns as `result`.
+
+- The script is the body of `async (dv, input) => { ... }`. `dv` is the
+  Dataview API, and `input` is the step's **Input**: a text, a number, a
+  list, or names with values. What it returns has to be JSON: plain
+  values, lists and names with values.
+- Only scripts in the **Script folder** that the Spanreed plugin's
+  settings in Obsidian name run. While no folder is set, none does.
+- Spanreed cannot write, move or delete files in that folder, nor in the
+  vault's settings (`.obsidian`), so a workflow cannot change what a script
+  does, nor which folder scripts run from. Only the vault's owner changes
+  them, in Obsidian.
+- Obsidian is asked once, and has 30 seconds to answer; the script itself
+  has 20. A device that calls the workflow's web address gets an answer
+  well within its 75 seconds, also when Obsidian is closed. A failure is
+  not sent to the chat besides: the step says it, and a device may ask
+  every few minutes.
+
+The chips at the top of a daily note, on a Stream Deck: the script that
+works them out returns `[{name, text, colour, tip}]` for the day it is
+given, and the note's own `dataviewjs` block runs the same script and only
+draws what it returns, so the two cannot disagree.
+
+```json
+{"name": "Deck state",
+ "trigger": {"block": "core.webhook", "params": {}},
+ "steps": [
+   {"id": "chips", "block": "obsidian.run-script", "if_fails": "go on",
+    "inputs": {"path": "Scripts/Spanreed/daily-chips.js",
+               "input": {"date": "{{ trigger.date }}"}}},
+   {"id": "give", "block": "core.return",
+    "inputs": {"value": "{{ {'error': chips.error} if chips.failed else chips.result }}"}}
+ ]}
+```
 
 ### Todoist
 

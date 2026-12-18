@@ -10,6 +10,7 @@ import pytest
 from spanreed.apis.obsidian import (
     DailyNote,
     ObsidianApi,
+    ObsidianApiTimeoutError,
     ObsidianPluginTooOld,
     note_path,
     once_md,
@@ -234,3 +235,65 @@ def test_a_note_without_a_name_is_not_asked_for(path: Any) -> None:
     # Obsidian is not asked: it would find no such note, and a step that
     # skips a note that is missing would write nothing without a word.
     redis.lpush.assert_not_awaited()
+
+
+def test_a_script_is_run_once_with_its_input() -> None:
+    api = ObsidianApi(mock_user_find_by_id(1))
+    api._send_request = AsyncMock(return_value=[1, 2])  # type: ignore[method-assign]
+
+    result = asyncio.run(
+        api.run_script("Scripts/Spanreed/x.js", {"date": "2026-12-17"})
+    )
+
+    assert result == [1, 2]
+    api._send_request.assert_awaited_once_with(
+        "run-script",
+        {"path": "Scripts/Spanreed/x.js", "input": {"date": "2026-12-17"}},
+        attempts=1,
+        notify=False,
+    )
+
+
+@pytest.mark.parametrize("path", ["", "  ", None])
+def test_a_script_without_a_path_is_not_asked_for(path: Any) -> None:
+    api = ObsidianApi(mock_user_find_by_id(1))
+    redis = _plugin_answers({"success": True, "result": None})
+
+    with patch("spanreed.apis.obsidian.redis_api", new=redis):
+        with pytest.raises(ValueError, match="names no script"):
+            asyncio.run(api.run_script(path))
+
+    redis.lpush.assert_not_awaited()
+
+
+def test_a_script_that_fails_is_raised_but_not_told() -> None:
+    api = ObsidianApi(mock_user_find_by_id(1))
+    redis = _plugin_answers({"success": False, "result": "the script failed: boom"})
+
+    with patch("spanreed.apis.obsidian.redis_api", new=redis), patch(
+        "spanreed.apis.obsidian.UserInteractionApi", autospec=True
+    ) as bot:
+        bot.for_user = AsyncMock(return_value=bot)
+        bot.notify = AsyncMock()
+        with pytest.raises(RuntimeError, match="the script failed: boom"):
+            asyncio.run(api.run_script("Scripts/Spanreed/x.js"))
+
+    # The step says it. A device may ask every few minutes, so a message
+    # each time would flood the chat.
+    bot.notify.assert_not_awaited()
+
+
+def test_a_script_that_obsidian_does_not_answer_is_asked_for_once() -> None:
+    api = ObsidianApi(mock_user_find_by_id(1))
+    redis = AsyncMock()
+    redis.blpop = AsyncMock(side_effect=TimeoutError())
+
+    with patch("spanreed.apis.obsidian.redis_api", new=redis), patch(
+        "spanreed.apis.obsidian.UserInteractionApi", autospec=True
+    ) as bot:
+        bot.for_user = AsyncMock(return_value=bot)
+        bot.has_active_user_interaction = AsyncMock(return_value=False)
+        with pytest.raises(ObsidianApiTimeoutError):
+            asyncio.run(api.run_script("Scripts/Spanreed/x.js"))
+
+    assert redis.lpush.await_count == 1
