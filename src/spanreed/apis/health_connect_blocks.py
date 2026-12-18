@@ -31,6 +31,7 @@ from spanreed.workflows.blocks import (
     PushTrigger,
     TriggerContext,
 )
+from spanreed.workflows.days import date_question, manual_dates
 
 # The record types of the store that a day's metrics are computed from.
 METRIC_RECORD_TYPES = ("steps", "heart-rate", "resting-heart-rate", VO2_MAX_RECORD_TYPE)
@@ -121,11 +122,16 @@ async def day_metrics(user: User, date: datetime.date) -> DayMetrics | None:
 
 @dataclass
 class DayRange:
-    """Which days a manual run covers."""
+    """Which days a manual run covers.
 
-    days: Literal["Today", "The last week", "Every stored day"] = field(
-        metadata={"prompt": "Sync health data for…"}
-    )
+    ``date`` is the date for "Since a date" and "One date", as
+    ``YYYY-MM-DD``.
+    """
+
+    days: Literal[
+        "Today", "The last week", "Every stored day", "Since a date", "One date"
+    ] = field(metadata={"prompt": "Sync health data for…"})
+    date: str = date_question()
 
 
 class DayChanged(PushTrigger[NoParams, DayMetrics]):
@@ -162,9 +168,8 @@ class DayChanged(PushTrigger[NoParams, DayMetrics]):
                 }
             )
         else:
-            count = 1 if answer.days == "Today" else 7
             today = datetime.datetime.now(tz=ctx.user.tzinfo).date()
-            dates = [today - datetime.timedelta(days=i) for i in reversed(range(count))]
+            dates = manual_dates(answer.days, answer.date, today)
         events = [await day_metrics(ctx.user, date) for date in dates]
         return [event for event in events if event is not None]
 

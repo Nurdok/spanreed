@@ -22,6 +22,7 @@ from spanreed.workflows.blocks import (
     TriggerContext,
     digest,
 )
+from spanreed.workflows.days import date_question, manual_dates
 
 # The field of ``DayMeasurements`` that holds each type of measurement.
 _FIELDS = {
@@ -89,11 +90,16 @@ async def measurements_of(
 
 @dataclass
 class MeasurementRange:
-    """Which days a manual run covers."""
+    """Which days a manual run covers.
 
-    days: Literal["Today", "The last week"] = field(
+    ``date`` is the date for "Since a date" and "One date", as
+    ``YYYY-MM-DD``.
+    """
+
+    days: Literal["Today", "The last week", "Since a date", "One date"] = field(
         metadata={"prompt": "Sync Withings data for…"}
     )
+    date: str = date_question()
 
 
 class NewMeasurements(PollTrigger[Repeat, DayMeasurements]):
@@ -133,11 +139,13 @@ class NewMeasurements(PollTrigger[Repeat, DayMeasurements]):
     async def manual_events(
         self, ctx: TriggerContext, params: Repeat, answer: MeasurementRange
     ) -> list[DayMeasurements]:
-        """Return the measurements of each day in the range that has any."""
-        count = 1 if answer.days == "Today" else 7
-        today = today_of(ctx.user)
-        start = today - datetime.timedelta(days=count - 1)
-        return await measurements_of(ctx.user, start, today)
+        """Return the measurements of each day in the range that has any.
+
+        A day that the workflow ran for before runs again: a run by hand
+        replays what Withings has for it now.
+        """
+        dates = manual_dates(answer.days, answer.date, today_of(ctx.user))
+        return await measurements_of(ctx.user, dates[0], dates[-1])
 
 
 def withings_blocks() -> list[Block]:

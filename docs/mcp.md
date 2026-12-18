@@ -86,7 +86,7 @@ let a page call the MCP server: the server takes the header only.
 | `update_workflow` | Replace the name, trigger and steps of a workflow. It stays as on as it was and keeps its history |
 | `set_workflow_enabled` | Turn a workflow on or off |
 | `delete_workflow` | Delete a workflow and its history |
-| `run_workflow` | Start a workflow, as **Run now** does, with values for the inputs it declares, and wait up to a minute for how it ended |
+| `run_workflow` | Start a workflow, as **Run now** does, with values for the inputs it declares and answers to what its trigger asks, and wait up to a minute for how it ended |
 
 A workflow goes to and from an agent in the form of
 [a workflow as JSON](workflows.md#a-workflow-as-json), the same as **Export**
@@ -110,6 +110,15 @@ You are not asked for what an agent left out. A workflow that declares no
 inputs takes none, so it runs exactly as it is written. This is what lets a
 change to your notes go through a workflow made for that one change: the
 agent picks among what the workflow offers, and cannot write anything else.
+
+Some triggers ask a question before a run by hand, such as which days a
+Withings sync covers. `list_workflows` and `get_workflow` show these as
+`asks`: each question's name, its choices or that it takes a text, and the
+answers it is asked after. `run_workflow` takes `answers`, an answer for each
+question that is asked, and then asks you nothing:
+`{"days": "One date", "date": "2026-05-09"}` replays one past day. Answers
+that do not fit are refused before the run starts. Without `answers`, the
+questions go to you as before.
 
 A workflow can [give back a value](workflows.md#give-back-a-value) with the
 block `core.return`. `run_workflow` then answers with it as `result`, and

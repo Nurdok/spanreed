@@ -343,7 +343,14 @@ def test_sync_health_data_asks_for_a_range_and_says_what_it_logged() -> None:
 
         world.bot.request_user_choice.assert_awaited_once_with(
             "Sync health data for…",
-            ["Today", "The last week", "Every stored day", "Cancel"],
+            [
+                "Today",
+                "The last week",
+                "Every stored day",
+                "Since a date",
+                "One date",
+                "Cancel",
+            ],
         )
         assert world.properties_set() == [(NOTE, "steps", 100)]
         # The run said what it did. Nothing is added to that.
