@@ -472,11 +472,18 @@ user's turn to talk around a conversation, and others wait for it
   waits behind a conversation that is open, and gives way to a command that
   the user starts. `low` also gives way to any other conversation that
   starts. `high` takes the turn from a conversation of normal or low
-  priority, and gives way to nothing. Only the first question's priority
-  counts: the run has the turn after it.
+  priority, and is not pushed aside by one. Only the first question's
+  priority counts: the run has the turn after it.
+- **A question with no answer for an hour** gives way to a conversation
+  that waits with the same priority or a higher one, so that one forgotten
+  question does not hold up the others for good. It never gives way to one
+  of a lower priority: a `high` question waits for its answer, however long
+  that takes. A command that the user starts is of high priority.
 - **A run that gives way ends there**, without failing: `stopped at step 3,
-  Ask me to choose. Another conversation took over.` It is not tried again.
-  Its trigger goes on with the next event.
+  Ask me to choose. Another conversation took over.` It is not tried again
+  now. Its trigger goes on with the next event. A trigger that gives the
+  same event again until it is done, such as new WhatsApp messages, gives it
+  again at its next look, and the run asks again once it has the turn.
 - **Give up after** is how many minutes a question waits for the user. After
   that the run ends, without failing. The wait for the turn is not part of
   it. 0 waits for as long as it takes, and the workflow runs for nothing

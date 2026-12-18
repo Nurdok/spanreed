@@ -11,7 +11,10 @@ Every block here has the two inputs that say how a run waits:
 - ``priority``: ``normal`` waits for its turn behind a conversation that is
   open, and gives way to a command the user starts. ``low`` also gives way
   to any other conversation that starts. ``high`` takes the turn from a
-  conversation of normal or low priority, and gives way to nothing.
+  conversation of normal or low priority, and is not pushed aside by one.
+  A question that has had no answer for an hour gives way to a
+  conversation of its own priority or a higher one that waits, never to
+  one of a lower priority. A command the user starts is of high priority.
 - ``give_up_after``: the minutes a question waits for the user before the
   run ends. 0 waits for as long as it takes.
 
@@ -57,7 +60,8 @@ def priority_field() -> Any:
         default="normal",
         metadata={
             HELP_KEY: "low waits until no other conversation is open, and "
-            "gives way when one starts. high takes the turn from the others"
+            "gives way when one starts. high takes the turn from the others, "
+            "and they never push it aside, even while it waits for an answer"
         },
     )
 

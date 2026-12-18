@@ -1,4 +1,5 @@
 import asyncio
+import datetime
 
 import pytest
 
@@ -409,3 +410,107 @@ def test_preemption_reaches_the_outer_interaction_through_an_inner_one() -> None
 
     asyncio.run(run())
     assert outcome == ["preempted", "high"]
+
+
+# ---------------------------------------------------------------------------
+# Interactions that timed out
+# ---------------------------------------------------------------------------
+
+
+def _outcome_after_timeout(
+    current: UserInteractionPriority, waiting: UserInteractionPriority
+) -> list[str]:
+    """Run an interaction past its timeout while another one waits.
+
+    Return what happened: "preempted" if the current one gave way, then
+    "waiting" once the waiting one got the turn.
+    """
+    outcome: list[str] = []
+
+    async def first(release: asyncio.Event) -> None:
+        try:
+            async with engine.user_interaction(USER_ID, priority=current):
+                await release.wait()
+        except UserInteractionPreempted:
+            outcome.append("preempted")
+
+    async def second() -> None:
+        async with engine.user_interaction(USER_ID, priority=waiting):
+            outcome.append("waiting")
+
+    async def run() -> None:
+        release = asyncio.Event()
+        first_task = asyncio.create_task(first(release))
+        await asyncio.sleep(0.01)
+        interaction = engine.get_current_user_interaction(USER_ID)
+        assert interaction is not None
+        interaction.start_time = datetime.datetime.now() - datetime.timedelta(hours=2)
+        second_task = asyncio.create_task(second())
+        await asyncio.sleep(0.01)
+        release.set()
+        async with asyncio.timeout(1):
+            await asyncio.gather(first_task, second_task)
+
+    asyncio.run(run())
+    return outcome
+
+
+def test_timed_out_high_is_not_preempted_by_normal() -> None:
+    outcome = _outcome_after_timeout(
+        UserInteractionPriority.HIGH, UserInteractionPriority.NORMAL
+    )
+    assert outcome == ["waiting"]
+
+
+def test_timed_out_high_is_not_preempted_by_low() -> None:
+    outcome = _outcome_after_timeout(
+        UserInteractionPriority.HIGH, UserInteractionPriority.LOW
+    )
+    assert outcome == ["waiting"]
+
+
+def test_timed_out_normal_is_not_preempted_by_low() -> None:
+    outcome = _outcome_after_timeout(
+        UserInteractionPriority.NORMAL, UserInteractionPriority.LOW
+    )
+    assert outcome == ["waiting"]
+
+
+def test_timed_out_normal_is_preempted_by_normal() -> None:
+    outcome = _outcome_after_timeout(
+        UserInteractionPriority.NORMAL, UserInteractionPriority.NORMAL
+    )
+    assert outcome == ["preempted", "waiting"]
+
+
+def test_timed_out_high_is_preempted_by_high() -> None:
+    outcome = _outcome_after_timeout(
+        UserInteractionPriority.HIGH, UserInteractionPriority.HIGH
+    )
+    assert outcome == ["preempted", "waiting"]
+
+
+def test_normal_that_did_not_time_out_is_not_preempted_by_normal() -> None:
+    outcome: list[str] = []
+
+    async def first(release: asyncio.Event) -> None:
+        async with engine.user_interaction(USER_ID):
+            await release.wait()
+            outcome.append("first")
+
+    async def second() -> None:
+        async with engine.user_interaction(USER_ID):
+            outcome.append("second")
+
+    async def run() -> None:
+        release = asyncio.Event()
+        first_task = asyncio.create_task(first(release))
+        await asyncio.sleep(0.01)
+        second_task = asyncio.create_task(second())
+        await asyncio.sleep(0.01)
+        release.set()
+        async with asyncio.timeout(1):
+            await asyncio.gather(first_task, second_task)
+
+    asyncio.run(run())
+    assert outcome == ["first", "second"]
