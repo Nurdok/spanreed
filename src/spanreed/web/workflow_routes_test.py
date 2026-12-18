@@ -816,6 +816,8 @@ def test_the_catalog_lists_the_blocks_with_a_card_for_a_new_step() -> None:
                 "todoist.read-tally",
                 "todoist.write-tally",
                 "todoist.create-task",
+                "todoist.complete-task",
+                "todoist.reopen-task",
             ]
             find = blocks["todoist.find-tasks"]
             assert (find["title"], find["app"], find["kind"]) == (

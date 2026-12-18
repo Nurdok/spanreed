@@ -179,6 +179,21 @@ class Todoist:
                 self._api.update_task, task.id, due_string="today"
             )
 
+    async def get_task(self, task_id: str) -> Task:
+        """Return a task by its id, open or completed."""
+        task: Task = await self._wrapped_api_call(self._api.get_task, task_id)
+        return task
+
+    async def complete_task(self, task_id: str) -> None:
+        """Complete a task. A recurring one moves on to its next date."""
+        self._logger.info(f"Completing task {task_id!r}")
+        await self._wrapped_api_call(self._api.complete_task, task_id)
+
+    async def uncomplete_task(self, task_id: str) -> None:
+        """Reopen a completed task."""
+        self._logger.info(f"Reopening task {task_id!r}")
+        await self._wrapped_api_call(self._api.uncomplete_task, task_id)
+
     async def get_projects(self) -> list[Project]:
         return await self._collect(self._api.get_projects)
 

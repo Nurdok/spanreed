@@ -507,6 +507,116 @@ class CreateTask(Action[CreateTaskInput, CreateTaskOutput]):
         )
 
 
+@dataclass
+class TaskIdInput:
+    """Which task."""
+
+    task_id: str = field(
+        metadata={
+            HELP_KEY: "The id that Todoist gives the task, as “Find tasks” gives it"
+        }
+    )
+
+
+@dataclass
+class CompleteTaskOutput:
+    """The task, and what was done to it."""
+
+    id: str = described("The id that Todoist gives the task")
+    content: str = described("The name of the task")
+    recurring: bool = described(
+        "Whether the task comes up again and again. Such a task is not done "
+        "but moved on to its next date, and cannot be reopened",
+    )
+    completed: bool = described(
+        "Whether it was completed just now. No: it was done already",
+    )
+
+
+def _task_id(text: str) -> str:
+    task_id = text.strip()
+    if not task_id:
+        raise ValueError("Which task? The task id is empty.")
+    return task_id
+
+
+def _is_recurring(task: Any) -> bool:
+    return bool(getattr(getattr(task, "due", None), "is_recurring", False))
+
+
+class CompleteTask(Action[TaskIdInput, CompleteTaskOutput]):
+    """Complete a task.
+
+    A recurring task moves on to its next date, as in Todoist. A task that
+    is done already is left as it is.
+    """
+
+    id = "todoist.complete-task"
+    title = "Complete a task"
+
+    async def run(self, ctx: StepContext, inputs: TaskIdInput) -> CompleteTaskOutput:
+        """Complete the task, and return what it was."""
+        task_id = _task_id(inputs.task_id)
+        todoist = await Todoist.for_user(ctx.user)
+        task = await todoist.get_task(task_id)
+        done_already = getattr(task, "completed_at", None) is not None
+        if not done_already:
+            await todoist.complete_task(task_id)
+        return CompleteTaskOutput(
+            id=str(task.id),
+            content=str(task.content),
+            recurring=_is_recurring(task),
+            completed=not done_already,
+        )
+
+
+@dataclass
+class ReopenTaskOutput:
+    """The task, and what was done to it."""
+
+    id: str = described("The id that Todoist gives the task")
+    content: str = described("The name of the task")
+    reopened: bool = described(
+        "Whether it was reopened just now. No: it was open already",
+    )
+
+
+class ReopenTask(Action[TaskIdInput, ReopenTaskOutput]):
+    """Reopen a completed task.
+
+    A recurring task is refused: completing it only moved it to its next
+    date, and Todoist cannot move it back.
+    """
+
+    id = "todoist.reopen-task"
+    title = "Reopen a task"
+
+    async def run(self, ctx: StepContext, inputs: TaskIdInput) -> ReopenTaskOutput:
+        """Reopen the task, and return what it was."""
+        task_id = _task_id(inputs.task_id)
+        todoist = await Todoist.for_user(ctx.user)
+        task = await todoist.get_task(task_id)
+        if _is_recurring(task):
+            raise ValueError(
+                f"“{task.content}” is a recurring task. Completing it moved it "
+                "to its next date, and Todoist cannot move it back."
+            )
+        is_done = getattr(task, "completed_at", None) is not None
+        if is_done:
+            await todoist.uncomplete_task(task_id)
+        return ReopenTaskOutput(
+            id=str(task.id), content=str(task.content), reopened=is_done
+        )
+
+
 def todoist_blocks() -> list[Block]:
     """Return the blocks that the Todoist plugin publishes."""
-    return [FindTasks(), SetDueDate(), ReadTally(), WriteTally(), CreateTask()]
+    return [
+        FindTasks(),
+        SetDueDate(),
+        ReadTally(),
+        WriteTally(),
+        CreateTask(),
+        CompleteTask(),
+        ReopenTask(),
+    ]

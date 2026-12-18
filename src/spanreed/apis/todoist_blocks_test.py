@@ -11,15 +11,20 @@ from spanreed.apis.todoist_blocks import (
     CreateTask,
     CreateTaskInput,
     CreateTaskOutput,
+    CompleteTask,
+    CompleteTaskOutput,
     FindTasks,
     FindTasksInput,
     FindTasksOutput,
     FoundTask,
     ReadTally,
     ReadTallyInput,
+    ReopenTask,
+    ReopenTaskOutput,
     SetDueDate,
     SetDueDateInput,
     SetDueDateOutput,
+    TaskIdInput,
     WriteTally,
     WriteTallyInput,
     todoist_blocks,
@@ -266,6 +271,8 @@ def test_the_todoist_blocks() -> None:
         "todoist.read-tally",
         "todoist.write-tally",
         "todoist.create-task",
+        "todoist.complete-task",
+        "todoist.reopen-task",
     ]
 
 
@@ -509,3 +516,80 @@ def test_create_task_refuses_what_it_cannot_make_before_it_asks_todoist(
         asyncio.run(CreateTask().run(_context(), inputs))
 
     todoist.add_task.assert_not_awaited()
+
+
+# -- completing and reopening ---------------------------------------------------
+
+
+def _held(mock_todoist: MagicMock, recurring: bool = False, done: bool = False) -> Any:
+    """Set Todoist up with one task, open or completed."""
+    todoist = mock_todoist.for_user.return_value
+    task = _open(
+        "T7", "Sign the form", datetime.date(2026, 12, 18), recurring=recurring
+    )
+    task.completed_at = datetime.datetime(2026, 12, 18, 8, 0) if done else None
+    todoist.get_task = AsyncMock(return_value=task)
+    todoist.complete_task = AsyncMock()
+    todoist.uncomplete_task = AsyncMock()
+    return todoist
+
+
+@patch("spanreed.apis.todoist_blocks.Todoist", autospec=True)
+def test_complete_task_completes_an_open_task(mock_todoist: MagicMock) -> None:
+    todoist = _held(mock_todoist)
+    output = asyncio.run(CompleteTask().run(_context(), TaskIdInput(task_id=" T7 ")))
+    todoist.get_task.assert_awaited_once_with("T7")
+    todoist.complete_task.assert_awaited_once_with("T7")
+    assert output == CompleteTaskOutput(
+        id="T7", content="Sign the form", recurring=False, completed=True
+    )
+
+
+@patch("spanreed.apis.todoist_blocks.Todoist", autospec=True)
+def test_complete_task_says_a_recurring_task_recurs(mock_todoist: MagicMock) -> None:
+    todoist = _held(mock_todoist, recurring=True)
+    output = asyncio.run(CompleteTask().run(_context(), TaskIdInput(task_id="T7")))
+    todoist.complete_task.assert_awaited_once_with("T7")
+    assert output.recurring and output.completed
+
+
+@patch("spanreed.apis.todoist_blocks.Todoist", autospec=True)
+def test_complete_task_leaves_a_done_task_as_it_is(mock_todoist: MagicMock) -> None:
+    todoist = _held(mock_todoist, done=True)
+    output = asyncio.run(CompleteTask().run(_context(), TaskIdInput(task_id="T7")))
+    todoist.complete_task.assert_not_awaited()
+    assert not output.completed
+
+
+@patch("spanreed.apis.todoist_blocks.Todoist", autospec=True)
+def test_reopen_task_reopens_a_completed_task(mock_todoist: MagicMock) -> None:
+    todoist = _held(mock_todoist, done=True)
+    output = asyncio.run(ReopenTask().run(_context(), TaskIdInput(task_id="T7")))
+    todoist.uncomplete_task.assert_awaited_once_with("T7")
+    assert output == ReopenTaskOutput(id="T7", content="Sign the form", reopened=True)
+
+
+@patch("spanreed.apis.todoist_blocks.Todoist", autospec=True)
+def test_reopen_task_leaves_an_open_task_as_it_is(mock_todoist: MagicMock) -> None:
+    todoist = _held(mock_todoist)
+    output = asyncio.run(ReopenTask().run(_context(), TaskIdInput(task_id="T7")))
+    todoist.uncomplete_task.assert_not_awaited()
+    assert not output.reopened
+
+
+@patch("spanreed.apis.todoist_blocks.Todoist", autospec=True)
+def test_reopen_task_refuses_a_recurring_task(mock_todoist: MagicMock) -> None:
+    todoist = _held(mock_todoist, recurring=True, done=True)
+    with pytest.raises(ValueError, match="recurring task"):
+        asyncio.run(ReopenTask().run(_context(), TaskIdInput(task_id="T7")))
+    todoist.uncomplete_task.assert_not_awaited()
+
+
+@pytest.mark.parametrize("block", [CompleteTask(), ReopenTask()])
+@patch("spanreed.apis.todoist_blocks.Todoist", autospec=True)
+def test_an_empty_task_id_is_refused_before_todoist_is_asked(
+    mock_todoist: MagicMock, block: Any
+) -> None:
+    with pytest.raises(ValueError, match="task id is empty"):
+        asyncio.run(block.run(_context(), TaskIdInput(task_id="  ")))
+    mock_todoist.for_user.assert_not_called()
