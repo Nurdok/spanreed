@@ -1320,8 +1320,33 @@ class Question:
     prompt: str | None
     # The answers to pick from. ``None`` asks for a text.
     choices: list[str] | None
-    # Asked only if the earlier answers are these, by field name.
-    ask_if: dict[str, str]
+    # Asked only if the earlier answers are these, by field name. A tuple
+    # holds the answers that each lead to it.
+    ask_if: dict[str, str | tuple[str, ...]]
+
+    def applies(self, answers: dict[str, str]) -> bool:
+        """Return whether the question is asked, given the earlier answers."""
+        for name, wanted in self.ask_if.items():
+            options = (wanted,) if isinstance(wanted, str) else wanted
+            if answers.get(name) not in options:
+                return False
+        return True
+
+    def shown(self) -> dict[str, Any]:
+        """Return the question as JSON data, without what is not set."""
+        data: dict[str, Any] = {"name": self.name}
+        if self.prompt:
+            data["prompt"] = self.prompt
+        if self.choices is not None:
+            data["choices"] = list(self.choices)
+        else:
+            data["type"] = "text"
+        if self.ask_if:
+            data["asked_if"] = {
+                name: wanted if isinstance(wanted, str) else list(wanted)
+                for name, wanted in self.ask_if.items()
+            }
+        return data
 
 
 def manual_questions(manual: type[Any]) -> list[Question]:
@@ -1330,7 +1355,8 @@ def manual_questions(manual: type[Any]) -> list[Question]:
     A field that is a ``Literal`` of strings is a choice, and a field that
     is a ``str`` is a text. The metadata of a field can hold the ``prompt``
     and ``ask_if``: the answers to earlier questions that this one depends
-    on. A question that is not asked leaves its field at its default.
+    on, each one answer or a list of the answers that lead to it. A
+    question that is not asked leaves its field at its default.
 
     Raise ``ValueError`` if a field is of another type, if ``ask_if``
     names a field that is not an earlier one, or if a field that is not
@@ -1348,7 +1374,10 @@ def manual_questions(manual: type[Any]) -> list[Question]:
                 raise ValueError(f"{where} must be a Literal of strings.")
         elif tp is not str:
             raise ValueError(f"{where} must be a Literal of strings, or str.")
-        ask_if = dict(field.metadata.get("ask_if") or {})
+        ask_if: dict[str, str | tuple[str, ...]] = {
+            name: wanted if isinstance(wanted, str) else tuple(wanted)
+            for name, wanted in (field.metadata.get("ask_if") or {}).items()
+        }
         earlier = {question.name for question in questions}
         if not set(ask_if) <= earlier:
             raise ValueError(f"{where}: ask_if must name earlier fields.")
@@ -1358,6 +1387,49 @@ def manual_questions(manual: type[Any]) -> list[Question]:
             Question(field.name, field.metadata.get("prompt"), choices, ask_if)
         )
     return questions
+
+
+def manual_answer(manual: type[Any], given: Any) -> Any:
+    """Return the answer of a manual run from answers given up front.
+
+    ``given`` holds the answer to each question that is asked, by the name
+    of its field, as an agent gives them instead of the user answering.
+    A choice must be one of its choices, and a text a text. A question
+    that the earlier answers leave out takes its default, and must not be
+    given.
+
+    Raise ``ValueError`` with what is wrong, for the one who gave them.
+    """
+    if not isinstance(given, dict):
+        raise ValueError("The answers are an object, a value for each question.")
+    questions = manual_questions(manual)
+    names = {question.name for question in questions}
+    unknown = sorted(set(given) - names)
+    if unknown:
+        raise ValueError(
+            f"There is no question “{unknown[0]}”. The questions are: "
+            f"{', '.join(sorted(names)) or 'none'}."
+        )
+    answers: dict[str, str] = {}
+    for question in questions:
+        if not question.applies(answers):
+            if question.name in given:
+                raise ValueError(
+                    f"“{question.name}” is not asked for the answers given."
+                )
+            continue
+        if question.name not in given:
+            raise ValueError(f"The question “{question.name}” needs an answer.")
+        value = given[question.name]
+        if not isinstance(value, str):
+            raise ValueError(f"The answer to “{question.name}” is a text.")
+        if question.choices is not None and value not in question.choices:
+            raise ValueError(
+                f"“{value}” is not an answer to “{question.name}”. It is one "
+                f"of: {', '.join(question.choices)}."
+            )
+        answers[question.name] = value if question.choices else value.strip()
+    return manual(**answers)
 
 
 def _check_manual(trigger: Trigger) -> None:

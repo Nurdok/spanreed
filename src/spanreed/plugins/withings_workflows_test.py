@@ -383,12 +383,77 @@ def test_by_hand_the_last_week_is_written_and_summed_up() -> None:
         await world.engine.run_by_hand(workflow.id, world.user)
 
         world.bot.request_user_choice.assert_awaited_once_with(
-            "Sync Withings data for…", ["Today", "The last week", "Cancel"]
+            "Sync Withings data for…",
+            ["Today", "The last week", "Since a date", "One date", "Cancel"],
         )
         assert world.properties_set() == [("Daily/2026-05-05.md", "weight", 81.0)]
         assert world.said() == [
             "Logged weight=81.0 for 2026-05-05.",
             "Withings → daily note: 2 runs. 1 finished, 1 ended early, 0 failed.",
+        ]
+
+    _run(scenario)
+
+
+def test_by_hand_one_date_replays_a_day_older_than_a_week() -> None:
+    async def scenario(world: World) -> None:
+        workflow = await world.convert()
+        await world.polls.over()
+        world.measurements[datetime.date(2026, 4, 20)] = {MeasurementType.WEIGHT: 82.0}
+        world.measurements[TODAY] = {MeasurementType.WEIGHT: 80.5}
+        world.bot.request_user_choice.return_value = 3  # One date
+        world.bot.request_user_input = AsyncMock(return_value="2026-04-20")
+
+        await world.engine.run_by_hand(workflow.id, world.user)
+
+        world.bot.request_user_input.assert_awaited_once_with(
+            "Which date? Write it as 2026-05-09"
+        )
+        assert world.properties_set() == [("Daily/2026-04-20.md", "weight", 82.0)]
+
+    _run(scenario)
+
+
+def test_an_agent_replays_every_day_since_a_date_without_a_question() -> None:
+    async def scenario(world: World) -> None:
+        workflow = await world.convert()
+        await world.polls.over()
+        world.measurements[datetime.date(2026, 4, 20)] = {MeasurementType.WEIGHT: 82.0}
+        world.measurements[datetime.date(2026, 4, 28)] = {MeasurementType.WEIGHT: 81.5}
+        world.measurements[datetime.date(2026, 5, 5)] = {MeasurementType.WEIGHT: 81.0}
+
+        await world.engine.run_by_hand(
+            workflow.id,
+            world.user,
+            answers={"days": "Since a date", "date": "2026-04-28"},
+        )
+
+        world.bot.request_user_choice.assert_not_called()
+        assert world.properties_set() == [
+            ("Daily/2026-04-28.md", "weight", 81.5),
+            ("Daily/2026-05-05.md", "weight", 81.0),
+        ]
+
+    _run(scenario)
+
+
+def test_by_hand_a_date_that_is_not_one_runs_nothing_and_says_why() -> None:
+    async def scenario(world: World) -> None:
+        workflow = await world.convert()
+        await world.polls.over()
+
+        await world.engine.run_by_hand(
+            workflow.id, world.user, answers={"days": "One date", "date": "10/12"}
+        )
+        await world.engine.run_by_hand(
+            workflow.id, world.user, answers={"days": "One date"}
+        )
+
+        assert world.properties_set() == []
+        assert world.said() == [
+            "“10/12” is not a date. Write it as 2026-05-09.",
+            "“Withings → daily note” was not started. The question “date” needs "
+            "an answer.",
         ]
 
     _run(scenario)

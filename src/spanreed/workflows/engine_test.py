@@ -1320,6 +1320,41 @@ def test_a_trigger_can_say_why_there_is_nothing_to_run_by_hand(
 
 
 @patch_user_interaction("spanreed.workflows.engine")
+def test_answers_given_up_front_are_not_asked_again(mock_bot: AsyncMock) -> None:
+    record, asking = Record(), Asking()
+    workflow = workflow_of(_record("one", "{{ trigger.value }}"), trigger="fake.asking")
+
+    async def scenario() -> None:
+        engine = _engine(record, asking)
+        await engine.save(workflow)
+        assert [q.name for q in engine.manual_questions(workflow)] == [
+            "which",
+            "name",
+        ]
+        await engine.run_by_hand(
+            workflow.id,
+            mock_user_find_by_id(4),
+            answers={"which": "One", "name": "the red one"},
+        )
+        # Answers that do not fit run nothing, and say why.
+        await engine.run_by_hand(
+            workflow.id, mock_user_find_by_id(4), answers={"which": "Some"}
+        )
+        await engine.stop()
+
+    with fake_storage():
+        asyncio.run(scenario())
+
+    mock_bot.request_user_choice.assert_not_called()
+    mock_bot.request_user_input.assert_not_called()
+    assert record.texts == ["the red one"]
+    assert mock_bot.send_message.await_args_list[-1].args[0] == (
+        "“Test workflow” was not started. “Some” is not an answer to “which”. "
+        "It is one of: Everything, One."
+    )
+
+
+@patch_user_interaction("spanreed.workflows.engine")
 def test_a_poll_does_not_run_again_for_what_a_run_by_hand_worked_for(
     mock_bot: AsyncMock,
 ) -> None:

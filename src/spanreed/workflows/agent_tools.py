@@ -84,6 +84,10 @@ text, number and bool; an optional input can have a "default". Steps read a \
 value as "{{ trigger.inputs.supplement }}". run_workflow takes "inputs", a \
 value for each declared name, and refuses anything else: the workflow decides \
 what a run can be given.
+- Some triggers ask the person something before a run by hand, such as which \
+days to sync. get_workflow and list_workflows show it as "asks". run_workflow \
+takes "answers", by question name, so that the person is not asked: \
+{"days": "One date", "date": "2026-05-09"}.
 """
 
 
@@ -151,12 +155,18 @@ async def _shown(engine: WorkflowEngine, workflow: Workflow) -> dict[str, Any]:
         "problems": engine.problems(workflow),
         "can_run_by_hand": engine.can_run_by_hand(workflow),
         "inputs": [entry.shown() for entry in engine.declared_inputs(workflow)],
+        "asks": _asks(engine, workflow),
         "last_run": _run_summary(runs[0]) if runs else None,
         "workflow": sharing.exported(workflow, engine.registry),
         **(
             {"webhook": await _webhook(workflow)} if engine.at_address(workflow) else {}
         ),
     }
+
+
+def _asks(engine: WorkflowEngine, workflow: Workflow) -> list[dict[str, Any]]:
+    """Return what a run by hand of a workflow asks, as run_workflow answers it."""
+    return [question.shown() for question in engine.manual_questions(workflow)]
 
 
 async def _webhook(workflow: Workflow) -> dict[str, Any]:
@@ -191,6 +201,7 @@ async def _list_workflows(
                 "trigger": workflow.trigger.block,
                 "can_run_by_hand": engine.can_run_by_hand(workflow),
                 "inputs": [entry.shown() for entry in engine.declared_inputs(workflow)],
+                "asks": _asks(engine, workflow),
                 "problem": problems[0] if problems else None,
                 "last_run": _run_summary(runs[0]) if runs else None,
             }
@@ -531,11 +542,14 @@ async def _run_workflow(
         # Checked before anything runs. The person is not asked for what is
         # missing: the one who starts the run gives its values.
         inputs = engine.checked_inputs(workflow, args.get("inputs"))
+        answers = args.get("answers")
+        if answers is not None:
+            answers = engine.checked_answers(workflow, answers)
     except ValueError as e:
         raise ToolError(f"The run was not started. {e}") from None
     before = {run["id"] for run in await engine.store.recent_runs(workflow.id, 50)}
     task = asyncio.create_task(
-        engine.run_by_hand(workflow.id, user, inputs),
+        engine.run_by_hand(workflow.id, user, inputs, answers),
         name=f"agent-run-{workflow.id}",
     )
     _running.add(task)
@@ -710,7 +724,9 @@ TOOLS: tuple[Tool, ...] = (
         "person on their own surfaces, not here. A workflow takes only the "
         "inputs that it declares, which get_workflow and list_workflows "
         "show as “inputs”: anything else, a required one that is missing, "
-        "or a value that is not allowed is refused, and nothing runs.",
+        "or a value that is not allowed is refused, and nothing runs. A "
+        "trigger that asks something first, shown as “asks”, asks the "
+        "person unless “answers” are given.",
         _schema(
             ["id"],
             id=_ID,
@@ -719,6 +735,13 @@ TOOLS: tuple[Tool, ...] = (
                 "description": "A value for each input that the workflow "
                 'declares, by name: {"supplement": "creatine"}. Leave '
                 "out for a workflow that declares none",
+            },
+            answers={
+                "type": "object",
+                "description": "An answer to each question that the "
+                "trigger asks before a run by hand (“asks”), by name: "
+                '{"days": "One date", "date": "2026-05-09"}. Leave out to '
+                "let the person answer",
             },
             wait_seconds={
                 "type": "number",

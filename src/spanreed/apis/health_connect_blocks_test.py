@@ -198,14 +198,14 @@ def test_a_day_with_no_metrics_stored_gives_no_event() -> None:
     assert _day("not a date") is None
 
 
-def _manual_dates(days: str, today: datetime.date) -> list[str]:
+def _manual_dates(days: str, today: datetime.date, date: str = "") -> list[str]:
     now = datetime.datetime.combine(today, datetime.time(12), tzinfo=UTC)
     with patch("spanreed.apis.health_connect_blocks.datetime") as mock_datetime:
         mock_datetime.datetime.now.return_value = now
         mock_datetime.date = datetime.date
         mock_datetime.timedelta = datetime.timedelta
         events = asyncio.run(
-            DayChanged().manual_events(_context(), NoParams(), DayRange(days))  # type: ignore[arg-type]
+            DayChanged().manual_events(_context(), NoParams(), DayRange(days, date))  # type: ignore[arg-type]
         )
     return [event.date for event in events]
 
@@ -218,6 +218,20 @@ def test_by_hand_a_range_gives_its_days_that_have_data() -> None:
     assert _manual_dates("Today", datetime.date(2026, 5, 8)) == []
     # The seven days up to today: the 3rd to the 9th.
     assert _manual_dates("The last week", DATE) == ["2026-05-05", "2026-05-09"]
+
+
+def test_by_hand_one_past_date_or_every_date_since_one_can_be_replayed() -> None:
+    for day in (1, 5, 9):
+        _seed_steps(100, date=datetime.date(2026, 5, day))
+
+    # The 1st is more than a week before the 9th.
+    assert _manual_dates("One date", DATE, "2026-05-01") == ["2026-05-01"]
+    assert _manual_dates("One date", DATE, "2026-05-02") == []
+    assert _manual_dates("Since a date", DATE, "2026-05-01") == [
+        "2026-05-01",
+        "2026-05-05",
+        "2026-05-09",
+    ]
 
 
 def test_by_hand_every_stored_day_gives_each_day_that_has_metrics() -> None:

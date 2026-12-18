@@ -74,12 +74,14 @@ from spanreed.workflows.blocks import (
     Loop,
     ManualError,
     NoQuestion,
+    Question,
     RunInfo,
     StepContext,
     StopRun,
     Trigger,
     TriggerContext,
     checked_inputs,
+    manual_answer,
     manual_questions,
 )
 from spanreed.workflows.model import Step, Workflow
@@ -688,6 +690,29 @@ class WorkflowEngine:
         except ValueError:
             return []
         return trigger.declared_inputs(params)
+
+    def manual_questions(self, workflow: Workflow) -> list[Question]:
+        """Return what a run by hand of a workflow asks before it starts.
+
+        None for a workflow whose trigger asks nothing, or that cannot be
+        started by hand.
+        """
+        trigger = self._registry.get(workflow.trigger.block)
+        if not isinstance(trigger, Trigger) or trigger.Manual is None:
+            return []
+        return manual_questions(trigger.Manual)
+
+    def checked_answers(self, workflow: Workflow, given: Any) -> dict[str, Any]:
+        """Return the answers to a run by hand's questions, checked.
+
+        Raise ``ValueError`` with what is wrong if they do not answer what
+        the trigger asks: see ``blocks.manual_answer``.
+        """
+        trigger = self._registry.get(workflow.trigger.block)
+        if not isinstance(trigger, Trigger) or trigger.Manual is None:
+            raise ValueError(f"“{workflow.name}” cannot be started by hand.")
+        manual_answer(trigger.Manual, given)
+        return dict(given)
 
     def checked_inputs(self, workflow: Workflow, given: Any) -> dict[str, Any]:
         """Return the values a run by hand starts with, for what it was given.
@@ -1620,7 +1645,11 @@ class WorkflowEngine:
     # -- by hand ----------------------------------------------------------
 
     async def run_by_hand(
-        self, workflow_id: str, user: User, inputs: dict[str, Any] | None = None
+        self,
+        workflow_id: str,
+        user: User,
+        inputs: dict[str, Any] | None = None,
+        answers: dict[str, Any] | None = None,
     ) -> None:
         """Run a workflow because the user asked, and say how it went.
 
@@ -1632,6 +1661,10 @@ class WorkflowEngine:
         declares, from one who starts the run with them, such as an agent:
         nothing is asked for then, and values that do not fit end it here.
         Without them the user is asked for each required input.
+
+        ``answers`` answer what the trigger asks before a run by hand, by
+        the name of each question, from one who starts the run without the
+        user: nothing is asked then either. See ``checked_answers``.
 
         One run that asked or told the user something, and did not fail,
         is not summed up: it spoke for itself.
@@ -1653,9 +1686,18 @@ class WorkflowEngine:
                 f"“{workflow.name}” cannot be started by hand.", parse_html=False
             )
             return
-        answer = await self._ask(bot, workflow, trigger.Manual)
-        if answer is None:
-            return
+        if answers is None:
+            answer = await self._ask(bot, workflow, trigger.Manual)
+            if answer is None:
+                return
+        else:
+            try:
+                answer = manual_answer(trigger.Manual, answers)
+            except ValueError as e:
+                await bot.send_message(
+                    f"“{workflow.name}” was not started. {e}", parse_html=False
+                )
+                return
 
         params = from_data(trigger.Params, workflow.trigger.params)
         declared = trigger.declared_inputs(params)
@@ -1860,7 +1902,7 @@ class WorkflowEngine:
         """
         answers: dict[str, str] = {}
         for question in manual_questions(manual):
-            if any(answers.get(k) != v for k, v in question.ask_if.items()):
+            if not question.applies(answers):
                 continue
             prompt = question.prompt or f"Run “{workflow.name}” for…"
             if question.choices is None:

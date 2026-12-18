@@ -17,6 +17,7 @@ from spanreed.workflows.blocks import (
     StopRun,
     TriggerContext,
     digest,
+    manual_answer,
     manual_questions,
 )
 from spanreed.workflows.store import WorkflowQueue
@@ -253,6 +254,53 @@ def test_a_question_that_is_not_always_asked_needs_a_default() -> None:
                 "Manual", [("which", Literal["All", "One"]), ("name", str, sometimes)]
             )
         )
+
+
+@dataclasses.dataclass
+class _Days:
+    days: Literal["Today", "Since", "On"]
+    date: str = dataclasses.field(
+        default="", metadata={"ask_if": {"days": ["Since", "On"]}}
+    )
+
+
+def test_a_question_can_follow_any_of_several_answers() -> None:
+    (_, date) = manual_questions(_Days)
+    assert date.ask_if == {"days": ("Since", "On")}
+    assert date.applies({"days": "Since"}) and date.applies({"days": "On"})
+    assert not date.applies({"days": "Today"})
+    assert date.shown() == {
+        "name": "date",
+        "type": "text",
+        "asked_if": {"days": ["Since", "On"]},
+    }
+
+
+def test_answers_given_up_front_are_the_answer_of_a_manual_run() -> None:
+    assert manual_answer(_Ask, {"which": "All"}) == _Ask("All")
+    assert manual_answer(_Ask, {"which": "One", "name": " red "}) == _Ask("One", "red")
+    assert manual_answer(_Days, {"days": "On", "date": "2026-05-01"}) == _Days(
+        "On", "2026-05-01"
+    )
+
+
+@pytest.mark.parametrize(
+    "given, said",
+    [
+        ("All", "The answers are an object"),
+        ({}, "“which” needs an answer"),
+        ({"which": "Some"}, "“Some” is not an answer to “which”"),
+        ({"which": "One"}, "“name” needs an answer"),
+        ({"which": "One", "name": 3}, "is a text"),
+        ({"which": "All", "name": "red"}, "“name” is not asked"),
+        ({"which": "All", "colour": "red"}, "There is no question “colour”"),
+    ],
+)
+def test_answers_that_do_not_answer_what_is_asked_are_refused(
+    given: Any, said: str
+) -> None:
+    with pytest.raises(ValueError, match=said):
+        manual_answer(_Ask, given)
 
 
 # -- what a block talks to the user through ----------------------------------

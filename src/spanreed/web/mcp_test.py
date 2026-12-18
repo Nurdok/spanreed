@@ -393,6 +393,12 @@ def test_an_agent_gives_a_workflow_only_the_inputs_that_it_declares() -> None:
             )
             assert "This workflow takes no inputs." in text
             await _ok(client, headers, "run_workflow", id=plain["id"], inputs={})
+            # Its trigger asks nothing before a run by hand, so no answers fit.
+            assert made["asks"] == []
+            text = await _refused(
+                client, headers, "run_workflow", id=plain["id"], answers={"days": "x"}
+            )
+            assert "There is no question “days”" in text
             runs = (await _ok(client, headers, "list_runs", id=made["id"]))["runs"]
             assert len(runs) == 1
 

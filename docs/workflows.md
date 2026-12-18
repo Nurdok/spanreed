@@ -1484,8 +1484,15 @@ class WorkoutChoice:
     })
 ```
 
-- `ask_if` names the answers that a question waits for. A question that is not
-  asked leaves its field at its default.
+- `ask_if` names the answers that a question waits for: one answer, or a
+  list of the answers that each lead to it. A question that is not asked
+  leaves its field at its default.
+- A trigger that fires once for each date, such as Withings and Health
+  Connect, asks with `spanreed.workflows.days`: today, the last week, one
+  date, or every date since one. `date_question()` is its date field and
+  `manual_dates` turns the answers into the dates to run for.
+- An agent can answer the questions up front: `run_workflow` takes
+  `answers`, and nothing is asked then (see [mcp.md](mcp.md)).
 - `manual_events` raises `ManualError` to tell the user why there is nothing
   to run: `No workout found on 2026-05-09.`
 - `manual_run_done` tells the trigger how each run by hand went.
@@ -2022,7 +2029,7 @@ Where the settings of the Health Connect plugin went:
 | --- | --- |
 | The ten daily note property checkboxes | The rows of **Properties** in "Health data → daily note". A property that was off has no row. |
 | Raw data folder | The start of **Path** in "Health raw data → vault files" |
-| Sync steps, Sync heart rate, Sync VO2 max | One command, **Sync health data**: today, the last week, or every stored day |
+| Sync steps, Sync heart rate, Sync VO2 max | One command, **Sync health data**: today, the last week, every stored day, one date, or every date since one |
 | Export Health Connect raw data | The command of "Health raw data → vault files", under the same name |
 | Show Health Connect setup, Delete Health Connect data | Still commands of the plugin |
 
@@ -2052,7 +2059,7 @@ Where the settings of the Withings plugin went:
 | Was | Is now |
 | --- | --- |
 | The four daily note property checkboxes | The rows of **Properties** in "Withings → daily note". A property that was off has no row. |
-| Sync Withings data | The command of the workflow, under the same name: today, or the last week |
+| Sync Withings data | The command of the workflow, under the same name: today, the last week, one date, or every date since one |
 | Once an hour | **Every** and **Unit** of the trigger |
 
 What stays as it was: a value goes only into a property that is empty
