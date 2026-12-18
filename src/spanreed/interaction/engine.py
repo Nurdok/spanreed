@@ -56,8 +56,9 @@ class UserInteraction:
         self.scope = scope
         self.event = asyncio.Event()
         # This is the timeout for the actual interaction, not for waiting in
-        # the queue. It is enforced if there's another interaction waiting,
-        # regardless of priority.
+        # the queue. It is enforced if there's another interaction waiting
+        # with the same or a higher priority; one of a lower priority keeps
+        # waiting.
         self.timeout = datetime.timedelta(hours=1)
         self.start_time: Optional[datetime.datetime] = None
         task: asyncio.Task | None = asyncio.current_task()
@@ -289,12 +290,20 @@ def _preempt_user_interaction_if_needed(user_id: int) -> None:
 
     user_interaction_queues = _get_user_interaction_queues(user_id)
     for possible_priority in UserInteractionPriority:  # high to low
+        # A larger number is a lower priority.
+        if possible_priority > current_interaction.priority:
+            # A lower priority never takes the turn, even from an
+            # interaction that timed out: an unanswered question of a high
+            # priority waits for its answer, and is not pushed aside by
+            # something less important that came later.
+            return
         if (
-            possible_priority >= current_interaction.priority
-            # if the current interaction has timed out, we can preempt it in
-            # favor of lower priority ones
+            possible_priority == current_interaction.priority
+            # An interaction that timed out gives way to one of its own
+            # priority, so that one forgotten question does not hold up
+            # its peers for good.
             and not current_interaction_timed_out
-        ):  # >= means lower or equal priority (higher priority = lower number)
+        ):
             return
         if not user_interaction_queues[possible_priority]:
             continue
