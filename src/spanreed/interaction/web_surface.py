@@ -8,8 +8,10 @@ traffic touches Telegram.
 
 Delivery is an in-process, per-user event feed that browsers long-poll.
 Like the engine's pending prompts, the feed is process-local and does not
-survive a restart; ``notify()`` is the exception and is also written to a
-small Redis inbox so it stays durable.
+survive a restart. Every event of it is also written to the user's chat
+history in Redis, kept for ``HISTORY_KEPT_FOR``, so the page can show the
+chat of the last days after a restart and beyond what the feed holds.
+``notify()`` is also written to a small Redis inbox.
 
 The surface is reachable while a browser for that user polled within
 ``PRESENCE_TTL_S``, or while one of the user's browsers has push
@@ -22,7 +24,9 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import datetime
 import json
+import logging
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -50,10 +54,20 @@ DOCUMENTS_MAX = 20
 INBOX_MAX = 50
 # Longest text shown in a push notification.
 PUSH_BODY_MAX = 240
+# The chat history of a user: how long its events are kept, and at most how
+# many. An event is a few hundred bytes.
+HISTORY_KEPT_FOR = datetime.timedelta(days=7)
+HISTORY_KEPT_AT_MOST = 5000
+
+_logger = logging.getLogger(__name__)
 
 
 def inbox_key(user_id: int) -> str:
     return f"web-surface:{user_id}:inbox"
+
+
+def history_key(user_id: int) -> str:
+    return f"web-surface:{user_id}:history"
 
 
 def choice_rows(
@@ -104,6 +118,10 @@ class WebSurface(UserInteractionSurface):
         self._feeds: dict[int, _Feed] = {}
         # Pushes in flight; held so the tasks are not garbage collected.
         self._push_tasks: set[asyncio.Task] = set()
+        # Writes to the chat history in flight, held the same way. The lock
+        # lets them write in the order the events were published.
+        self._history_tasks: set[asyncio.Task] = set()
+        self._history_lock = asyncio.Lock()
 
     def _feed(self, user_id: int) -> _Feed:
         feed = self._feeds.get(user_id)
@@ -158,7 +176,37 @@ class WebSurface(UserInteractionSurface):
         # Wake every waiting poll, then arm a fresh event for the next one.
         feed.changed.set()
         feed.changed = asyncio.Event()
+        self._keep_in_history(user_id, event)
         return event
+
+    def _keep_in_history(self, user_id: int, event: dict[str, Any]) -> None:
+        """Write an event to the user's chat history, in the background.
+
+        The page waits for nothing: a slow or failing Redis only costs the
+        history that event.
+        """
+        task = asyncio.create_task(self._write_history(user_id, event))
+        self._history_tasks.add(task)
+        task.add_done_callback(self._history_tasks.discard)
+
+    async def _write_history(self, user_id: int, event: dict[str, Any]) -> None:
+        key = history_key(user_id)
+        try:
+            async with self._history_lock:
+                await redis_api.rpush(key, json.dumps(event))
+                await redis_api.ltrim(key, -HISTORY_KEPT_AT_MOST, -1)
+                # Oldest first: drop from the start what is too old to keep.
+                cutoff = time.time() - HISTORY_KEPT_FOR.total_seconds()
+                while True:
+                    oldest = await redis_api.lindex(key, 0)
+                    if oldest is None or _ts(oldest) >= cutoff:
+                        break
+                    await redis_api.lpop(key)
+                await redis_api.expire(
+                    key, int(HISTORY_KEPT_FOR.total_seconds()) + 24 * 3600
+                )
+        except Exception:
+            _logger.exception(f"Could not keep a chat event of user {user_id}")
 
     # -- surface contract -------------------------------------------------
 
@@ -336,6 +384,39 @@ class WebSurface(UserInteractionSurface):
         self._publish(
             user_id, {"type": "flow-finished", "flow_id": flow_id, "error": error}
         )
+
+
+def _ts(raw: Any) -> float:
+    """Return when a kept event was published, or 0 if it cannot be read."""
+    try:
+        event = json.loads(raw.decode() if isinstance(raw, bytes) else raw)
+        return float(event["ts"])
+    except (ValueError, TypeError, KeyError):
+        return 0.0
+
+
+async def read_history(
+    user_id: int, before: float | None = None
+) -> list[dict[str, Any]]:
+    """Return the user's chat history of the last days, oldest first.
+
+    With ``before``, only the events published before that time: the page
+    has the later ones from the live feed. Each event is marked ``stored``,
+    so the page knows that a file it names may be gone.
+    """
+    cutoff = time.time() - HISTORY_KEPT_FOR.total_seconds()
+    events: list[dict[str, Any]] = []
+    for raw in await redis_api.lrange(history_key(user_id), 0, -1):
+        try:
+            event = json.loads(raw.decode() if isinstance(raw, bytes) else raw)
+            ts = float(event["ts"])
+        except (ValueError, TypeError, KeyError):
+            continue
+        if ts < cutoff or (before is not None and ts >= before):
+            continue
+        events.append({**event, "stored": True})
+    events.sort(key=lambda event: event["ts"])
+    return events
 
 
 async def read_inbox(user_id: int) -> list[dict[str, Any]]:

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import datetime
 import functools
 import html
 import re
@@ -31,7 +32,12 @@ from spanreed.interaction import commands, engine
 from spanreed.interaction.api import UserInteractionApi
 from spanreed.interaction.engine import PromptKind, UserInteractionPriority
 from spanreed.interaction.surface import SurfaceScope
-from spanreed.interaction.web_surface import SURFACE_NAME, WebSurface, read_inbox
+from spanreed.interaction.web_surface import (
+    SURFACE_NAME,
+    WebSurface,
+    read_history,
+    read_inbox,
+)
 from spanreed.plugin import Plugin
 from spanreed.plugins.workflows import WorkflowsPlugin
 from spanreed.user import User
@@ -460,13 +466,18 @@ async def state() -> Any:
     user: User = g.user
     surface = get_web_surface()
     surface.mark_seen(user.id)
+    events = surface.recent_events(user.id)
+    # The chat of the last days that the live feed no longer holds, or never
+    # held because the server restarted since.
+    history = await read_history(user.id, before=events[0]["ts"] if events else None)
     return _no_store(
         jsonify(
             {
                 "user": {"id": user.id, "name": user.name},
                 "commands": _command_list(user),
                 "seq": surface.current_seq(user.id),
-                "events": surface.recent_events(user.id),
+                "history": history,
+                "events": events,
                 "open_prompt": surface.open_prompt(user.id),
                 "active_flow_id": active_web_flow_id(user.id),
                 "inbox": await read_inbox(user.id),
@@ -1131,15 +1142,27 @@ async def export_workflow(workflow_id: str) -> Any:
 async def workflow_runs(workflow_id: str) -> Any:
     """Return the traces of a workflow's last runs, newest first.
 
-    A trace holds what each step received and returned, so it goes only to
-    the user who owns the workflow.
+    With ``before``, an ISO time, only the runs that started before it: the
+    page asks for older runs with the time of the oldest it shows. ``more``
+    says whether there are older ones still. A trace holds what each step
+    received and returned, so it goes only to the user who owns the workflow.
     """
     found = await _own_workflow(workflow_id)
     if not isinstance(found[1], Workflow):
         return found
     wf_engine, workflow = found
-    runs = await wf_engine.store.recent_runs(workflow.id, RUNS_SHOWN)
-    return _no_store(jsonify({"runs": [workflow_views.run_view(run) for run in runs]}))
+    before = None
+    if request.args.get("before"):
+        try:
+            before = datetime.datetime.fromisoformat(request.args["before"])
+        except ValueError:
+            return jsonify({"error": "“before” is not a time."}), 400
+        if before.tzinfo is None:
+            before = before.replace(tzinfo=datetime.timezone.utc)
+    runs, more = await wf_engine.store.runs(workflow.id, RUNS_SHOWN, before=before)
+    return _no_store(
+        jsonify({"runs": [workflow_views.run_view(run) for run in runs], "more": more})
+    )
 
 
 @blueprint.post("/api/workflows/<workflow_id>/enabled")

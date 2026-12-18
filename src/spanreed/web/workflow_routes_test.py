@@ -1303,3 +1303,36 @@ def test_workflows_are_not_there_until_the_engine_runs() -> None:
             assert (await _json(listed))["error"] == "Workflows are not running yet."
 
     asyncio.run(run())
+
+
+def test_the_page_pages_through_older_runs() -> None:
+    async def run() -> None:
+        async with _workflows_app() as (client, engine, _):
+            workflow = await _install(engine)
+            await _login(client)
+            for number in range(routes.RUNS_SHOWN + 3):
+                await engine.store.add_run(
+                    workflow.id,
+                    {
+                        "id": f"r{number:02}",
+                        "started_at": f"2026-12-10T{number // 60:02}:{number % 60:02}"
+                        ":00+00:00",
+                        "status": "finished",
+                        "manual": False,
+                        "steps": [],
+                    },
+                )
+            url = f"/app/api/workflows/{workflow.id}/runs"
+
+            first = await _json(await client.get(url))
+            assert len(first["runs"]) == routes.RUNS_SHOWN and first["more"] is True
+            oldest = first["runs"][-1]["started_at"]
+
+            rest = await _json(await client.get(url, query_string={"before": oldest}))
+            assert [r["id"] for r in rest["runs"]] == ["r02", "r01", "r00"]
+            assert rest["more"] is False
+
+            response = await client.get(url, query_string={"before": "soon"})
+            assert response.status_code == 400
+
+    asyncio.run(run())

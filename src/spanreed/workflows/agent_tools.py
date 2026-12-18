@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import datetime
 import inspect
 import json
 import logging
@@ -39,6 +40,7 @@ _logger = logging.getLogger(__name__)
 RUN_WAIT_S = 20.0
 MOST_RUN_WAIT_S = 60.0
 RUNS_LISTED = 30
+MOST_RUNS_LISTED = 200
 # A trace holds what every step received and gave. This many characters of
 # it go to an agent: the rest is cut, and the answer says so.
 MOST_TRACE = 20_000
@@ -333,10 +335,45 @@ async def _get_recipe(engine: WorkflowEngine, user: User, args: dict[str, Any]) 
     return {"recipe": dataclasses.asdict(recipe)}
 
 
+def _time_arg(args: dict[str, Any], name: str) -> datetime.datetime | None:
+    """Return a time given as ISO text: a date alone is its midnight, in UTC."""
+    value = args.get(name)
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ToolError(f"“{name}” must be a date or a time, as ISO text.")
+    try:
+        when = datetime.datetime.fromisoformat(value.strip())
+    except ValueError:
+        raise ToolError(
+            f"“{name}” is not a date or a time: give ISO text, such as "
+            "2026-12-10 or 2026-12-10T08:00:00+02:00."
+        ) from None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=datetime.timezone.utc)
+    return when
+
+
 async def _list_runs(engine: WorkflowEngine, user: User, args: dict[str, Any]) -> Any:
     workflow = await _own(engine, user, args)
-    runs = await engine.store.recent_runs(workflow.id, RUNS_LISTED)
-    return {"runs": [_run_summary(run) for run in runs]}
+    limit = args.get("limit", RUNS_LISTED)
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ToolError("“limit” must be a whole number, 1 or more.")
+    limit = min(limit, MOST_RUNS_LISTED)
+    runs, more = await engine.store.runs(
+        workflow.id,
+        limit,
+        since=_time_arg(args, "since"),
+        before=_time_arg(args, "before"),
+    )
+    shown: dict[str, Any] = {"runs": [_run_summary(run) for run in runs]}
+    shown["more"] = more
+    if more:
+        shown["note"] = (
+            "There are more runs. For the next ones, call again with "
+            f"before={runs[-1]['started_at']}."
+        )
+    return shown
 
 
 def _cut(trace: dict[str, Any]) -> dict[str, Any]:
@@ -356,11 +393,10 @@ def _cut(trace: dict[str, Any]) -> dict[str, Any]:
 
 async def _get_run(engine: WorkflowEngine, user: User, args: dict[str, Any]) -> Any:
     workflow = await _own(engine, user, args)
-    run_id = _text(args, "run_id")
-    for trace in await engine.store.recent_runs(workflow.id, 1000):
-        if trace["id"] == run_id:
-            return {"run": _cut(trace)}
-    raise ToolError("There is no such run. list_runs gives the ids of the last ones.")
+    trace = await engine.store.find_run(workflow.id, _text(args, "run_id"))
+    if trace is None:
+        raise ToolError("There is no such run. list_runs gives the ids of the runs.")
+    return {"run": _cut(trace)}
 
 
 # -- changing --------------------------------------------------------------------
@@ -587,8 +623,32 @@ TOOLS: tuple[Tool, ...] = (
     ),
     Tool(
         "list_runs",
-        "List the last runs of a workflow, newest first: when, and how each " "ended.",
-        _schema(["id"], id=_ID),
+        "List the runs of a workflow, newest first: when, and how each ended. "
+        "The runs of the last 7 days are kept, and always the last 100. "
+        "“since” and “before” pick the runs that started in a span of time, "
+        "and “more” says whether there are more than “limit”.",
+        _schema(
+            ["id"],
+            id=_ID,
+            since={
+                "type": "string",
+                "description": "Only runs that started at this time or later: "
+                "ISO text, such as 2026-12-10 or 2026-12-10T08:00:00+02:00. A "
+                "date alone is its midnight in UTC, as is a time with no offset.",
+            },
+            before={
+                "type": "string",
+                "description": "Only runs that started before this time, as "
+                "“since”. To page, give the started_at of the last run listed.",
+            },
+            limit={
+                "type": "integer",
+                "minimum": 1,
+                "maximum": MOST_RUNS_LISTED,
+                "description": f"How many runs at most: {RUNS_LISTED} if not "
+                f"given, {MOST_RUNS_LISTED} at most.",
+            },
+        ),
         _list_runs,
         reads_only=True,
     ),
