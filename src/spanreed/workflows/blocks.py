@@ -101,7 +101,8 @@ class StopRun(Exception):
     ``conversation_over`` says that the run ended because its conversation
     did: another one took the turn, or the user did not answer. Such an
     end goes further than the run: a workflow that had this one run ends
-    too, since it was in the same conversation.
+    too, since it was in the same conversation. ``unanswered`` says that
+    the user did not answer a question in time.
     """
 
     def __init__(
@@ -110,12 +111,14 @@ class StopRun(Exception):
         *,
         whole_run: bool = False,
         conversation_over: bool = False,
+        unanswered: bool = False,
     ) -> None:
         """Create the signal. ``reason`` is shown in the run's trace."""
         super().__init__(reason)
         self.reason = reason
-        self.whole_run = whole_run or conversation_over
-        self.conversation_over = conversation_over
+        self.whole_run = whole_run or conversation_over or unanswered
+        self.conversation_over = conversation_over or unanswered
+        self.unanswered = unanswered
 
 
 @dataclass
@@ -438,7 +441,7 @@ class Interaction:
             if not limit.expired():
                 # Not the wait for the user: something else timed out.
                 raise
-            raise StopRun(self._gave_up, conversation_over=True) from None
+            raise StopRun(self._gave_up, unanswered=True) from None
 
     def _keep(self, **line: str) -> None:
         self._talked = True
