@@ -204,6 +204,7 @@ async def _list_workflows(
                 "asks": _asks(engine, workflow),
                 "problem": problems[0] if problems else None,
                 "last_run": _run_summary(runs[0]) if runs else None,
+                "edited_at": workflow.edited_at,
             }
         )
     return {"workflows": listed}
@@ -453,6 +454,7 @@ async def _create_workflow(
             )
         except sharing.NotAWorkflow as e:
             raise _problems(e) from None
+        workflow.mark_edited()
         await engine.save(workflow)
     _logger.info(f"An agent of user {user.id} added workflow {workflow.id}")
     return await _shown(engine, workflow)
@@ -481,6 +483,7 @@ async def _update_workflow(
         command_name=parsed.command_name,
         command_hidden=parsed.command_hidden,
     )
+    edited.mark_edited()
     if edited.trigger.block != workflow.trigger.block:
         # What the old trigger remembers would not fit the new one.
         await engine.change_trigger(edited)
@@ -500,6 +503,7 @@ async def _set_enabled(engine: WorkflowEngine, user: User, args: dict[str, Any])
         if found:
             raise ToolError(f"This workflow cannot run yet. {found[0]}")
     workflow.enabled = enabled
+    workflow.mark_edited()
     await engine.save(workflow)
     _logger.info(
         f"An agent of user {user.id} turned workflow {workflow.id}"

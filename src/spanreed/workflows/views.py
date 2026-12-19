@@ -469,4 +469,7 @@ def summary(
         "problem": full["problems"][0] if full["problems"] else None,
         "last_run": full["last_run"],
         "plugins": _plugins(full["trigger"], full["steps"]),
+        # When a person or an agent last added or changed it: ``None`` if
+        # that was before Spanreed kept it.
+        "edited_at": workflow.edited_at,
     }

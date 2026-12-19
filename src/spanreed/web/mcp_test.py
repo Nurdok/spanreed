@@ -577,6 +577,30 @@ def test_an_agent_edits_a_workflow_and_it_stays_as_on_as_it_was() -> None:
     asyncio.run(run())
 
 
+def test_what_an_agent_changes_counts_as_an_edit() -> None:
+    async def run() -> None:
+        async with _mcp_app() as (client, engine, headers):
+            workflow = await _install(engine)
+            workflow.edited_at = "2020-01-01T00:00:00+00:00"
+            await engine.save(workflow)
+
+            await _ok(
+                client,
+                headers,
+                "update_workflow",
+                id=workflow.id,
+                workflow={**A_WORKFLOW, "name": "Renamed"},
+            )
+
+            kept = await engine.store.get(workflow.id)
+            assert kept is not None and kept.edited_at is not None
+            assert kept.edited_at > "2020-01-01T00:00:00+00:00"
+            (listed,) = (await _ok(client, headers, "list_workflows"))["workflows"]
+            assert listed["edited_at"] == kept.edited_at
+
+    asyncio.run(run())
+
+
 def test_an_agent_turns_a_workflow_on_and_off_and_deletes_it() -> None:
     async def run() -> None:
         async with _mcp_app() as (client, engine, headers):

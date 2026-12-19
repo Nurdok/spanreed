@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import datetime
 import re
 import secrets
 from dataclasses import dataclass, field
@@ -82,6 +83,21 @@ class Workflow:
     command_hidden: bool = False
     # The id of the recipe this workflow was installed from, if any.
     recipe: str | None = None
+    # When a person or an agent last added or changed the workflow, in UTC
+    # and ISO 8601. ``None`` for a workflow that was stored before this was
+    # kept, until its next edit.
+    edited_at: str | None = None
+
+    def mark_edited(self, now: datetime.datetime | None = None) -> None:
+        """Note that the workflow was added or changed just now.
+
+        Called where a person or an agent changes the workflow, not where
+        Spanreed rewrites it by itself, as a migration does.
+        """
+        moment = now or datetime.datetime.now(datetime.timezone.utc)
+        self.edited_at = moment.astimezone(datetime.timezone.utc).isoformat(
+            timespec="seconds"
+        )
 
     @property
     def command_text(self) -> str:
