@@ -16,7 +16,10 @@ Every block here has the two inputs that say how a run waits:
   conversation of its own priority or a higher one that waits, never to
   one of a lower priority. A command the user starts is of high priority.
 - ``give_up_after``: the minutes a question waits for the user before the
-  run ends. 0 waits for as long as it takes.
+  run ends. 0 waits for as long as it takes, and the workflow runs for
+  nothing else in that time. A trigger that gives its event again until it
+  is done, such as new WhatsApp messages, gives it again at its next look,
+  so the question is asked again later.
 
 A run that gives way ends there, without failing.
 """
@@ -71,7 +74,8 @@ def give_up_field() -> Any:
     return field(
         default=0,
         metadata={
-            HELP_KEY: "Minutes to wait for an answer. 0 waits for as long as it takes"
+            HELP_KEY: "Minutes to wait for an answer. 0 waits for as long as it"
+            " takes. New WhatsApp messages ask again later if there was no answer"
         },
     )
 

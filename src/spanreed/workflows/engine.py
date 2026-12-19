@@ -449,7 +449,11 @@ class _Caller:
             raise RuntimeError(f"“{workflow.name}” {outcome(trace)}")
         if trace.get("conversation_over"):
             # The conversation that both runs were in is gone.
-            raise StopRun(trace["steps"][-1]["reason"], conversation_over=True)
+            raise StopRun(
+                trace["steps"][-1]["reason"],
+                conversation_over=True,
+                unanswered=bool(trace.get("unanswered")),
+            )
         return Called(
             name=workflow.name,
             status=trace["status"],
@@ -806,18 +810,25 @@ class WorkflowEngine:
         """Return whether a run that did not fail still left its event undone.
 
         That is a run that another conversation took the user's turn to
-        talk from, for a trigger that gives such an event again. The run
-        is not tried again now: the user is busy with something else. The
-        trigger is told that the run did not work, so it gives the event
-        again when it next looks.
+        talk from, or whose question had no answer in its time, for a
+        trigger that gives such an event again. The run is not tried again
+        now: the user is busy with something else, or away. The trigger is
+        told that the run did not work, so it gives the event again when it
+        next looks, and the question is asked again. Meanwhile the workflow
+        goes on with its other events.
         """
-        if not trace.get("taken_over"):
+        if not trace.get("taken_over") and not trace.get("unanswered"):
             return False
         if not self._trigger_of(workflow).again_if_taken_over:
             return False
+        why = (
+            "another conversation took over"
+            if trace.get("taken_over")
+            else "its question had no answer"
+        )
         self._logger.info(
-            f"Workflow {workflow.id}, run {trace['id']}: another conversation"
-            " took over, so its event is given again."
+            f"Workflow {workflow.id}, run {trace['id']}: {why},"
+            " so its event is given again."
         )
         return True
 
@@ -976,6 +987,8 @@ class WorkflowEngine:
                     trace["conversation_over"] = True
                 if trace["steps"] and trace["steps"][-1].get("reason") == TOOK_OVER:
                     trace["taken_over"] = True
+                if trace["steps"] and trace["steps"][-1].get("unanswered"):
+                    trace["unanswered"] = True
                 trace["finished_at"] = _now()
                 if ctx.interaction.talked:
                     trace["talked"] = True
@@ -1295,6 +1308,8 @@ class WorkflowEngine:
                 entry["ends_run"] = True
             if stop.conversation_over:
                 entry["conversation_over"] = True
+            if stop.unanswered:
+                entry["unanswered"] = True
         except asyncio.CancelledError:
             if not await self._turns[ctx.run.id].lost():
                 raise
@@ -1497,6 +1512,7 @@ class WorkflowEngine:
                 steps[-1].get("reason") or "A step ended the run.",
                 whole_run=True,
                 conversation_over=bool(steps[-1].get("conversation_over")),
+                unanswered=bool(steps[-1].get("unanswered")),
             )
         if status == FAILED:
             failed = steps[-1]
@@ -1539,6 +1555,7 @@ class WorkflowEngine:
                 last.get("reason") or "A step ended the run.",
                 whole_run=bool(last.get("ends_run")),
                 conversation_over=bool(last.get("conversation_over")),
+                unanswered=bool(last.get("unanswered")),
             )
 
     def _speaks(

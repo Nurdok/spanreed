@@ -838,3 +838,121 @@ def test_a_loop_that_loses_the_turn_keeps_what_was_picked(
     assert record.texts == ["read"]
     assert run["status"] == "stopped"
     assert run["steps"][0]["reason"] == TOOK_OVER
+
+
+def _goes_unanswered(
+    trigger: Polled, bot: AsyncMock
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Run a workflow whose first question gets no answer in its time.
+
+    Return the runs, and what the answers were noted as.
+    """
+    workflow = workflow_of(
+        _ask("book", "Which book?", priority="high", give_up_after=1),
+        Step(id="note", block="fake.record", inputs={"text": "{{ book.answer }}"}),
+        trigger=trigger.id,
+    )
+    record = Record()
+
+    async def scenario() -> list[dict[str, Any]]:
+        first = Waiting()
+        bot.request_user_input.side_effect = first.ask
+        engine = WorkflowEngine(registry_of(AskText(), record, trigger))
+        engine.GIVE_UP_UNIT_S = 0.01
+        await engine.save(workflow)
+        await _soon(first.asked)
+
+        second = Waiting()
+        bot.request_user_input.side_effect = second.ask
+        if trigger.again_if_taken_over:
+            # The next poll finds the thing again, and the question is back.
+            await _soon(second.asked)
+            second.answer("Emma")
+        async with asyncio.timeout(3):
+            while not trigger.waiting:
+                await asyncio.sleep(0)
+        await engine.stop()
+        return await _runs(engine, workflow)
+
+    with fake_storage(), _sleeps(), patch(
+        "spanreed.workflows.blocks._sleep", new=AsyncMock()
+    ):
+        return asyncio.run(scenario()), record.texts
+
+
+@patch_user_interaction("spanreed.workflows.engine")
+@patch_user_interaction("spanreed.workflows.blocks")
+def test_a_trigger_gives_again_what_a_question_had_no_answer_for(
+    bot: AsyncMock, engine_bot: AsyncMock
+) -> None:
+    runs, noted = _goes_unanswered(PolledAgain(["a"], ["a"], ["a"], waits=True), bot)
+
+    unanswered, answered = runs
+    assert (unanswered["status"], unanswered["unanswered"]) == ("stopped", True)
+    assert answered["status"] == "finished"
+    # Once it was answered it is done: the third poll starts no run.
+    assert noted == ["Emma"]
+    engine_bot.notify.assert_not_awaited()
+
+
+@patch_user_interaction("spanreed.workflows.engine")
+@patch_user_interaction("spanreed.workflows.blocks")
+def test_what_a_question_had_no_answer_for_counts_as_done_for_other_triggers(
+    bot: AsyncMock, engine_bot: AsyncMock
+) -> None:
+    runs, noted = _goes_unanswered(Polled(["a"], ["a"], waits=True), bot)
+
+    (unanswered,) = runs
+    assert (unanswered["status"], unanswered["unanswered"]) == ("stopped", True)
+    assert noted == []
+
+
+@patch_user_interaction("spanreed.workflows.engine")
+@patch_user_interaction("spanreed.workflows.blocks")
+def test_a_question_with_no_answer_in_a_loop_is_given_again(
+    bot: AsyncMock, engine_bot: AsyncMock
+) -> None:
+    trigger = PolledAgain(["a"], ["a"], ["a"], waits=True)
+    workflow = workflow_of(
+        Step(
+            id="each",
+            block="core.for-each",
+            inputs={"items": ["x"]},
+            steps=[
+                _ask("book", "Which book?", priority="high", give_up_after=1),
+                Step(
+                    id="note",
+                    block="fake.record",
+                    inputs={"text": "{{ book.answer }}"},
+                ),
+            ],
+        ),
+        trigger=trigger.id,
+    )
+    record = Record()
+
+    async def scenario() -> list[dict[str, Any]]:
+        first = Waiting()
+        bot.request_user_input.side_effect = first.ask
+        engine = WorkflowEngine(registry_of(AskText(), record, trigger, ForEach()))
+        engine.GIVE_UP_UNIT_S = 0.01
+        await engine.save(workflow)
+        await _soon(first.asked)
+        second = Waiting()
+        bot.request_user_input.side_effect = second.ask
+        await _soon(second.asked)
+        second.answer("Emma")
+        async with asyncio.timeout(3):
+            while not trigger.waiting:
+                await asyncio.sleep(0)
+        await engine.stop()
+        return await _runs(engine, workflow)
+
+    with fake_storage(), _sleeps(), patch(
+        "spanreed.workflows.blocks._sleep", new=AsyncMock()
+    ):
+        unanswered, answered = asyncio.run(scenario())
+
+    assert unanswered.get("unanswered") is True
+    assert answered["status"] == "finished"
+    assert record.texts == ["Emma"]

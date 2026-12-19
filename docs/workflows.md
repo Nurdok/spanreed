@@ -485,9 +485,12 @@ user's turn to talk around a conversation, and others wait for it
   same event again until it is done, such as new WhatsApp messages, gives it
   again at its next look, and the run asks again once it has the turn.
 - **Give up after** is how many minutes a question waits for the user. After
-  that the run ends, without failing. The wait for the turn is not part of
-  it. 0 waits for as long as it takes, and the workflow runs for nothing
-  else in that time.
+  that the run ends, without failing, and gives up the turn. The wait for
+  the turn is not part of it. 0 waits for as long as it takes, and the
+  workflow runs for nothing else in that time. A trigger that gives the
+  same event again until it is done, such as new WhatsApp messages, gives
+  it again at its next look, so the question is asked again later; in
+  between, the workflow goes on with its other events.
 - **A run that waits for the turn lets a run by hand of the same workflow go
   first.** The run by hand has the turn, and would wait for the workflow in
   return.
