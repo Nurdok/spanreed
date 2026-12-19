@@ -143,14 +143,42 @@
            background: var(--ks); color: var(--k); font-size: 11.5px; font-weight: 700; }
   .wf-filter { width: 100%; max-width: 360px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
                background: var(--card); color: var(--fg); font: inherit; }
-  .wf-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
-  .wf-tile { display: flex; flex-direction: column; gap: 7px; text-align: left; padding: 12px; min-width: 0;
-             border-radius: 12px; border: 1px solid var(--line); background: var(--card); color: var(--fg); }
-  .wf-tile[hidden] { display: none; }
-  .wf-tile:hover, .wf-tile:focus-visible { border-color: var(--accent); outline: none; }
-  .wf-tile .wf-name { display: flex; align-items: baseline; gap: 8px; font-weight: 600; overflow-wrap: anywhere; }
-  .wf-tile .wf-name .dot { position: relative; top: -1px; }
-  .wf-tile small { color: var(--muted); font-size: 12px; }
+  /* The list of workflows: a table that sorts by any column. On a phone the
+     last run and the last edit fold under the name. */
+  .wf-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .wf-order { display: none; padding: 7px 8px; border: 1px solid var(--line); border-radius: 8px;
+              background: var(--card); color: var(--fg); font: inherit; font-size: 14px; }
+  .wf-table { width: 100%; border-collapse: separate; border-spacing: 0; background: var(--card);
+              border: 1px solid var(--line); border-radius: 12px; overflow: hidden; font-size: 14px; }
+  .wf-table[hidden] { display: none; }
+  .wf-table th { text-align: left; font-weight: 600; font-size: 12.5px; color: var(--muted);
+                 border-bottom: 1px solid var(--line); padding: 0; white-space: nowrap; }
+  .wf-sort { background: none; border: 0; color: inherit; font-weight: inherit; padding: 9px 12px; width: 100%;
+             text-align: left; }
+  .wf-sort:hover, .wf-sort:focus-visible { color: var(--fg); outline: none; }
+  .wf-sort:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+  th[aria-sort="ascending"], th[aria-sort="descending"] { color: var(--fg); }
+  .wf-table td { padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .wf-table tbody tr:last-child td { border-bottom: 0; }
+  .wf-table tbody tr { cursor: pointer; }
+  .wf-table tbody tr[hidden] { display: none; }
+  .wf-table tbody tr:hover td { background: var(--bg); }
+  .wf-name-box { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; }
+  td.wf-c-name { overflow-wrap: anywhere; }
+  .wf-open { font-weight: 600; text-align: left; padding: 0; color: var(--fg); white-space: normal; }
+  .wf-open:hover, .wf-open:focus-visible { color: var(--accent); }
+  .wf-c-status, .wf-c-run, .wf-c-edited { white-space: nowrap; }
+  th.wf-c-status { width: 1%; }
+  .wf-c-run small { display: block; color: var(--muted); font-size: 12px; white-space: normal; margin-top: 2px; }
+  .wf-state { display: inline-flex; align-items: center; gap: 7px; }
+  .wf-table .muted { color: var(--muted); }
+  .wf-folded { display: none; color: var(--muted); font-size: 12px; }
+  @media (max-width: 720px) {
+    .wf-order { display: block; }
+    .wf-filter { flex: 1 1 100%; min-width: 0; max-width: none; }
+    .wf-table .wf-c-run, .wf-table .wf-c-edited { display: none; }
+    .wf-folded { display: block; }
+  }
   /* The plugins that a workflow or a recipe touches: one chip for each. */
   .chips { display: flex; flex-wrap: wrap; gap: 5px; }
   .chip { padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg);
@@ -1146,8 +1174,82 @@ function backToWorkflows() {
   return back;
 }
 
-// What the screen of all the workflows is filtered by.
-let workflowFilter = "";
+// What the screen of all the workflows is filtered and sorted by. Both stay
+// while the user opens a workflow and comes back.
+let workflowFilter = "", workflowSort = { key: "edited", desc: true };
+
+// The columns of the list, and what each one sorts by. A workflow that has
+// nothing to sort by (it never ran, its edit time was not kept) comes last,
+// whichever way the column is sorted.
+const STATE_RANK = { on: 0, off: 1, bad: 2 };
+const workflowState = (w) => (w.problem || (w.problems && w.problems.length)) ? "bad" : w.enabled ? "on" : "off";
+const WORKFLOW_COLUMNS = [
+  { key: "name", label: "Name", first: false, value: (w) => w.name.toLowerCase() },
+  { key: "status", label: "Status", first: false, value: (w) => STATE_RANK[workflowState(w)] },
+  { key: "run", label: "Last run", first: true, value: (w) => w.last_run ? Date.parse(w.last_run.started_at) : null },
+  { key: "edited", label: "Last edited", first: true, value: (w) => w.edited_at ? Date.parse(w.edited_at) : null },
+];
+
+// The workflows in the order the list shows them. Ties go by name.
+function sortedWorkflows(list) {
+  const column = WORKFLOW_COLUMNS.find((c) => c.key === workflowSort.key) || WORKFLOW_COLUMNS[3];
+  const sign = workflowSort.desc ? -1 : 1;
+  const byName = (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
+  return [...list].sort((a, b) => {
+    const x = column.value(a), y = column.value(b);
+    if (x === null || y === null) return (x === null) - (y === null) || byName(a, b);
+    if (x !== y) return (typeof x === "string" ? x.localeCompare(y) : x - y) * sign;
+    return byName(a, b);
+  });
+}
+
+// One workflow's row: its name and plugins, how it stands, its last run
+// and its last edit. On a phone the last two fold under the name.
+function workflowRow(w) {
+  const row = el("tr"), state = workflowState(w);
+  const nameCell = el("td", "wf-c-name"), box = el("div", "wf-name-box");
+  const open = el("button", "link wf-open", w.name);
+  open.type = "button";
+  open.onclick = (e) => { e.stopPropagation(); openWorkflow(w.id); };
+  nameCell.append(box);
+  box.append(open);
+  if (w.plugins.length) box.append(chips(w.plugins));
+  const ran = w.last_run ? "Ran " + when(w.last_run.started_at) : "Has not run yet";
+  const edited = w.edited_at ? "Edited " + when(w.edited_at) : "";
+  box.append(el("small", "wf-folded", [ran, edited].filter(Boolean).join(" · ")));
+
+  const statusCell = el("td", "wf-c-status"), status = el("span", "wf-state");
+  status.append(el("span", "dot " + (state === "on" ? "" : state)),
+                el("span", "", state === "bad" ? "Cannot run" : state === "on" ? "On" : "Off"));
+  if (state === "bad") status.title = w.problem || (w.problems && w.problems[0]) || "";
+  statusCell.append(status);
+
+  const runCell = el("td", "wf-c-run");
+  if (w.last_run) {
+    const at = el("span", "wf-state");
+    at.append(el("span", "dot " + runDot(w.last_run)), el("span", "", when(w.last_run.started_at)));
+    at.title = new Date(w.last_run.started_at).toLocaleString();
+    runCell.append(at, el("small", "", w.last_run.outcome));
+  } else {
+    runCell.append(el("span", "muted", "Never"));
+  }
+
+  const editedCell = el("td", "wf-c-edited");
+  if (w.edited_at) {
+    const at = el("span", "", when(w.edited_at));
+    at.title = new Date(w.edited_at).toLocaleString();
+    editedCell.append(at);
+  } else {
+    const unknown = el("span", "muted", "—");
+    unknown.title = "Not known: it was last changed before Spanreed kept this.";
+    editedCell.append(unknown);
+  }
+
+  row.append(nameCell, statusCell, runCell, editedCell);
+  row.dataset.words = [w.name, ...w.plugins].join(" ").toLowerCase();
+  row.onclick = () => openWorkflow(w.id);
+  return row;
+}
 
 // The screen with all the workflows: where the Workflows button leads.
 async function showWorkflows() {
@@ -1164,7 +1266,7 @@ async function showWorkflows() {
     return;
   }
   const list = (await res.json()).workflows;
-  const head = el("div", "wf-head"), tiles = el("div", "wf-list");
+  const head = el("div", "wf-head");
   const add = el("button", "small", "New workflow"), recipes = el("button", "small", "Recipes");
   add.id = "workflow-new"; add.onclick = newWorkflow;
   recipes.id = "workflow-recipes"; recipes.onclick = showRecipes;
@@ -1173,34 +1275,66 @@ async function showWorkflows() {
     main.replaceChildren(head, el("p", "empty", "You have no workflows yet. “New workflow” adds one, and “Recipes” shows the ones that ship."));
     return;
   }
+
+  const tools = el("div", "wf-tools");
   const filter = el("input", "wf-filter"), none = el("p", "sys", "No workflow has that in its name or its plugins.");
-  filter.type = "search"; filter.placeholder = "Filter workflows"; filter.autocomplete = "off";
-  filter.setAttribute("aria-label", "Filter workflows");
+  filter.type = "search"; filter.placeholder = "Search workflows"; filter.autocomplete = "off";
+  filter.setAttribute("aria-label", "Search workflows");
   filter.value = workflowFilter;
-  for (const w of list) {
-    const status = workflowStatus(w), tile = el("button", "wf-tile"), name = el("span", "wf-name");
-    tile.type = "button";
-    name.append(el("span", "dot " + status.dot), el("span", "", w.name));
-    tile.append(name);
-    if (w.plugins.length) tile.append(chips(w.plugins));
-    tile.append(el("small", "", status.text));
-    tile.dataset.words = [w.name, ...w.plugins].join(" ").toLowerCase();
-    tile.onclick = () => openWorkflow(w.id);
-    tiles.append(tile);
+  // On a phone the headers of the folded columns are hidden, so the order
+  // is picked here.
+  const order = el("select", "wf-order");
+  order.setAttribute("aria-label", "Sort workflows");
+  for (const c of WORKFLOW_COLUMNS) {
+    for (const desc of [c.first, !c.first]) {
+      const option = el("option", "", "Sort: " + c.label + (c.key === "name" ? (desc ? ", Z to A" : ", A to Z")
+        : c.key === "status" ? (desc ? ", off first" : ", on first") : (desc ? ", newest" : ", oldest")));
+      option.value = c.key + (desc ? ":desc" : ":asc");
+      order.append(option);
+    }
   }
+  tools.append(filter, order);
+
+  const table = el("table", "wf-table"), thead = el("thead"), headRow = el("tr"), body = el("tbody");
+  const render = () => {
+    order.value = workflowSort.key + (workflowSort.desc ? ":desc" : ":asc");
+    headRow.replaceChildren(...WORKFLOW_COLUMNS.map((c) => {
+      const th = el("th", "wf-c-" + c.key), sort = el("button", "wf-sort", c.label);
+      th.scope = "col"; sort.type = "button";
+      const on = workflowSort.key === c.key;
+      th.setAttribute("aria-sort", on ? (workflowSort.desc ? "descending" : "ascending") : "none");
+      if (on) sort.append(el("span", "wf-arrow", workflowSort.desc ? " ↓" : " ↑"));
+      sort.onclick = () => {
+        workflowSort = on ? { key: c.key, desc: !workflowSort.desc } : { key: c.key, desc: c.first };
+        render();
+      };
+      th.append(sort);
+      return th;
+    }));
+    body.replaceChildren(...sortedWorkflows(list).map(workflowRow));
+    apply();
+  };
   const apply = () => {
     workflowFilter = filter.value;
     const words = filter.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
     let shown = 0;
-    for (const tile of tiles.children) {
-      tile.hidden = !words.every((word) => tile.dataset.words.includes(word));
-      if (!tile.hidden) shown += 1;
+    for (const row of body.children) {
+      row.hidden = !words.every((word) => row.dataset.words.includes(word));
+      if (!row.hidden) shown += 1;
     }
     none.hidden = shown > 0;
+    table.hidden = shown === 0;
+  };
+  order.onchange = () => {
+    const [key, way] = order.value.split(":");
+    workflowSort = { key, desc: way === "desc" };
+    render();
   };
   filter.oninput = apply;
-  apply();
-  main.replaceChildren(head, filter, tiles, none);
+  thead.append(headRow);
+  table.append(thead, body);
+  render();
+  main.replaceChildren(head, tools, table, none);
   main.scrollTo(0, 0);
 }
 

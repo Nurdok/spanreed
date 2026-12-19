@@ -1,3 +1,4 @@
+import datetime
 from typing import Any
 
 from spanreed.workflows.builtin import ForEach, If
@@ -31,8 +32,22 @@ def test_a_workflow_survives_being_stored() -> None:
         command_name="Do it",
         command_hidden=True,
         recipe="some-recipe",
+        edited_at="2026-12-19T10:00:00+00:00",
     )
     assert Workflow.from_data(workflow.to_data()) == workflow
+
+
+def test_a_workflow_stored_before_edit_times_were_kept_has_none() -> None:
+    data = workflow_of().to_data()
+    del data["edited_at"]
+    assert Workflow.from_data(data).edited_at is None
+
+
+def test_an_edit_is_noted_in_utc_to_the_second() -> None:
+    workflow = workflow_of()
+    israel = datetime.timezone(datetime.timedelta(hours=2))
+    workflow.mark_edited(datetime.datetime(2026, 12, 19, 13, 5, 7, 123, israel))
+    assert workflow.edited_at == "2026-12-19T11:05:07+00:00"
 
 
 def test_a_field_this_version_does_not_know_is_ignored() -> None:

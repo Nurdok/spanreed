@@ -579,6 +579,7 @@ class WorkflowEngine:
         found = self.problems(workflow)
         if found:
             raise ValueError(f"Recipe {recipe.id} cannot be installed: {found}")
+        workflow.mark_edited()
         await self.save(workflow)
         return workflow
 

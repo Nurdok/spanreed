@@ -922,6 +922,7 @@ async def create_workflow() -> Any:
                 ),
                 400,
             )
+        workflow.mark_edited()
         await wf_engine.save(workflow)
     elif isinstance(recipe_id, str):
         recipe = all_recipes().get(recipe_id)
@@ -967,6 +968,7 @@ async def create_workflow() -> Any:
         if problems:
             # A trigger whose parameters have no defaults cannot start empty.
             return jsonify({"error": problems[0]}), 400
+        workflow.mark_edited()
         await wf_engine.save(workflow)
     else:
         return jsonify({"error": "Name a recipe, a trigger or a file."}), 400
@@ -1045,6 +1047,7 @@ async def save_workflow(workflow_id: str) -> Any:
     problems = wf_engine.problems(edited)
     if problems:
         return jsonify({"error": "This cannot be saved.", "problems": problems}), 400
+    edited.mark_edited()
     if edited.trigger.block != workflow.trigger.block:
         # What the old trigger remembers would not fit the new one.
         await wf_engine.change_trigger(edited)
@@ -1177,6 +1180,7 @@ async def set_workflow_enabled(workflow_id: str) -> Any:
     if not isinstance(body.get("enabled"), bool):
         return jsonify({"error": "Say whether the workflow is on."}), 400
     workflow.enabled = body["enabled"]
+    workflow.mark_edited()
     await wf_engine.save(workflow)
     _logger.info(
         f"User {workflow.user_id} turned workflow {workflow.id}"
@@ -1197,6 +1201,7 @@ async def set_workflow_command(workflow_id: str) -> Any:
     if not isinstance(body.get("hidden"), bool):
         return jsonify({"error": "Say whether the command is hidden."}), 400
     workflow.command_hidden = body["hidden"]
+    workflow.mark_edited()
     await wf_engine.save(workflow)
     return jsonify(await _workflow_detail(wf_engine, workflow))
 

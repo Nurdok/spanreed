@@ -132,6 +132,72 @@ def test_the_list_has_only_the_workflows_of_the_user() -> None:
     asyncio.run(run())
 
 
+def test_the_list_says_when_each_workflow_was_last_edited() -> None:
+    async def run() -> None:
+        async with _workflows_app() as (client, engine, _):
+            workflow = await _install(engine)
+            await _login(client)
+
+            (listed,) = (await _json(await client.get("/app/api/workflows")))[
+                "workflows"
+            ]
+            # Adding a workflow is its first edit.
+            assert listed["edited_at"] == workflow.edited_at
+            assert workflow.edited_at is not None
+
+            # A workflow from before the edit time was kept has none.
+            workflow.edited_at = None
+            await engine.save(workflow)
+            (listed,) = (await _json(await client.get("/app/api/workflows")))[
+                "workflows"
+            ]
+            assert listed["edited_at"] is None
+
+    asyncio.run(run())
+
+
+def test_what_the_user_changes_counts_as_an_edit() -> None:
+    async def run() -> None:
+        async with _workflows_app() as (client, engine, _):
+            workflow = await _install(engine)
+            await _login(client)
+            base = f"/app/api/workflows/{workflow.id}"
+            long_ago = "2020-01-01T00:00:00+00:00"
+
+            async def edited_after(response: Any) -> bool:
+                assert response.status_code == 200
+                stored = await engine.store.get(workflow.id)
+                assert stored is not None
+                return stored.edited_at is not None and stored.edited_at > long_ago
+
+            async def set_long_ago() -> None:
+                stored = await engine.store.get(workflow.id)
+                assert stored is not None
+                stored.edited_at = long_ago
+                # Spanreed's own save, as a migration makes, is no edit.
+                await engine.save(stored)
+                again = await engine.store.get(workflow.id)
+                assert again is not None and again.edited_at == long_ago
+
+            await set_long_ago()
+            shown = await _json(await client.get(base))
+            assert await edited_after(
+                await client.put(base, json=_form_of(shown), headers=H)
+            )
+
+            await set_long_ago()
+            assert await edited_after(
+                await client.post(f"{base}/enabled", json={"enabled": False}, headers=H)
+            )
+
+            await set_long_ago()
+            assert await edited_after(
+                await client.post(f"{base}/command", json={"hidden": False}, headers=H)
+            )
+
+    asyncio.run(run())
+
+
 def test_a_workflow_is_shown_as_its_trigger_and_its_steps() -> None:
     async def run() -> None:
         async with _workflows_app() as (client, engine, _):
@@ -418,7 +484,11 @@ def test_saving_what_is_shown_changes_nothing() -> None:
             assert response.status_code == 200
             stored = await engine.store.get(workflow.id)
             assert stored is not None
-            assert stored.to_data() == before
+            # Only the time of the edit is new.
+            assert {**stored.to_data(), "edited_at": None} == {
+                **before,
+                "edited_at": None,
+            }
 
     asyncio.run(run())
 
