@@ -99,6 +99,14 @@ class Chat:
     # person whose number WhatsApp does not show.
     phone: str = ""
 
+    @property
+    def has_name(self) -> bool:
+        """Return whether WhatsApp gave the chat a name to ask about it by.
+
+        A group without a name goes by its id, and an empty name is no name.
+        """
+        return bool(self.name.strip()) and self.name != self.id
+
     def is_one_of(self, wanted: list[str]) -> bool:
         """Return whether a list of chats, as a user writes them, has this one.
 
@@ -114,6 +122,20 @@ class Chat:
             if self.phone and len(digits) >= 7 and digits == self.phone:
                 return True
         return False
+
+
+def _group_name(chat_id: str, given: str, known: dict[str, Chat]) -> str:
+    """Return the name of a group, from WhatsApp, from before, or its id.
+
+    WhatsApp can give a group an empty name. Such a group keeps the name it
+    had before, and without one it goes by its id, which says it has none.
+    """
+    if given.strip():
+        return given
+    before = known.get(chat_id)
+    if before is not None and before.has_name:
+        return before.name
+    return chat_id
 
 
 @dataclass
@@ -455,17 +477,16 @@ class Session:
         try:
             for group in await self._client.get_joined_groups():
                 chat_id = _address_of(group.JID)
-                found[chat_id] = Chat(chat_id, str(group.GroupName.Name), True)
+                name = _group_name(chat_id, str(group.GroupName.Name), known)
+                found[chat_id] = Chat(chat_id, name, True)
         except Exception:
             _logger.exception("Could not read the groups of the account.")
         for raw in self._raws.values():
             if raw.chat_id in found:
                 continue
             if raw.chat_id.endswith("@" + GROUP_SERVER):
-                # A group that the list of groups does not have. Without a
-                # name from before it goes by its id, which says it has none.
-                before = known.get(raw.chat_id)
-                name = before.name if before else raw.chat_id
+                # A group that the list of groups does not have.
+                name = _group_name(raw.chat_id, "", known)
                 found[raw.chat_id] = Chat(raw.chat_id, name, True)
             else:
                 name, phone = await self._person(raw.chat_id)
@@ -717,7 +738,7 @@ class WhatsApp:
         found: dict[str, Chat] = {}
         for message in await self.messages():
             chat = await self._chat_of(message, known)
-            if chat.name != chat.id and config.standing(chat) == NEW:
+            if chat.has_name and config.standing(chat) == NEW:
                 found.setdefault(chat.id, chat)
         return list(found.values())
 
@@ -801,14 +822,20 @@ async def ask_about_new_chats(user: User) -> None:
     those of a chat to read are there for the next time a workflow looks.
     """
     whatsapp = WhatsApp(user)
+    # The chats asked about this time. One whose answer did not hold, as
+    # one that the settings can't name, is not asked about again now.
+    asked: set[str] = set()
     try:
         bot = await UserInteractionApi.for_user(user)
         while True:
             config = await WhatsAppPlugin.get_config(user)
-            waiting = await whatsapp.waiting(config)
+            waiting = [
+                chat for chat in await whatsapp.waiting(config) if chat.id not in asked
+            ]
             if not waiting:
                 return
             chat = waiting[0]
+            asked.add(chat.id)
             what = "the group" if chat.is_group else "the chat with"
             more = f" {len(waiting) - 1} more to ask about." if waiting[1:] else ""
             async with bot.user_interaction():
@@ -821,6 +848,9 @@ async def ask_about_new_chats(user: User) -> None:
             config = await WhatsAppPlugin.get_config(user)
             if config.standing(chat) == NEW:
                 (config.chats if choice == 0 else config.ignored).append(chat.name)
+                # An empty entry names no chat: drop any left from before.
+                config.chats = [c for c in config.chats if c.strip()]
+                config.ignored = [c for c in config.ignored if c.strip()]
                 await WhatsAppPlugin.set_config(user, config)
             await whatsapp.forget_ignored(config)
     except Exception:
