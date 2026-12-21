@@ -912,3 +912,108 @@ def test_empty_entries_left_in_the_settings_are_dropped_with_the_next_answer(
     _ask(redis, 0)
 
     assert _config(redis) == {"chats": ["Work", "Family"], "ignored": []}
+
+
+NAMELESS = "120363000000000009@g.us"
+
+
+def _names(client: FakeClient) -> dict[str, str]:
+    """Sync once with a stand-in, and return the names of the known chats."""
+
+    async def scenario() -> dict[str, str]:
+        await _whatsapp().sync(UserConfig())
+        return {c.id: c.name for c in await _whatsapp().known_chats()}
+
+    with _with(client):
+        return asyncio.run(scenario())
+
+
+def test_a_group_without_a_name_goes_by_its_members_as_the_phone_shows_it(
+    redis: FakeRedis,
+) -> None:
+    me = "972500000000@s.whatsapp.net"
+    client = FakeClient(
+        groups={NAMELESS: ""},
+        members={NAMELESS: [me, DANA, NOAM]},
+        contacts=CONTACTS,
+        me=me,
+        arrives=(message("m1", NAMELESS, "Hello", sender=DANA, at=T),),
+    )
+
+    names = _names(client)
+    bot = _ask(redis, 0)
+
+    # The user is left out, and a member without a contact goes by number.
+    assert names[NAMELESS] == "Dana Levi and +972502222222"
+    questions = [call.args[0] for call in bot.request_user_choice.await_args_list]
+    assert questions == [
+        "WhatsApp: a message came in the group “Dana Levi and +972502222222”. "
+        "Should Spanreed read this chat?"
+    ]
+    assert _config(redis) == {"chats": ["Dana Levi and +972502222222"], "ignored": []}
+    assert [m.id for m in asyncio.run(_whatsapp().messages())] == ["m1"]
+
+
+def test_a_large_group_without_a_name_names_a_few_members_and_counts_the_rest(
+    redis: FakeRedis,
+) -> None:
+    others = [f"97250333333{i}@s.whatsapp.net" for i in range(3)]
+    client = FakeClient(
+        groups={NAMELESS: ""},
+        members={NAMELESS: [DANA, NOAM, *others]},
+        contacts=CONTACTS,
+        arrives=(message("m1", NAMELESS, "Hello", sender=DANA, at=T),),
+    )
+
+    assert _names(client)[NAMELESS] == (
+        "Dana Levi, +972502222222, +972503333330 and 2 more"
+    )
+
+
+def test_the_announcements_of_a_community_go_by_the_community(
+    redis: FakeRedis,
+) -> None:
+    community = "120363000000000010@g.us"
+    elsewhere = "120363000000000011@g.us"
+    other = "120363000000000012@g.us"
+    client = FakeClient(
+        groups={NAMELESS: "", community: "School", other: ""},
+        communities={NAMELESS: community, other: elsewhere},
+        # The community of the other is not among the user's groups.
+        outside={elsewhere: "Building"},
+        arrives=(
+            message("m1", NAMELESS, "No school tomorrow", sender=DANA, at=T),
+            message("m2", other, "Water is off", sender=DANA, at=T),
+        ),
+    )
+
+    names = _names(client)
+
+    assert names[NAMELESS] == "School announcements"
+    assert names[other] == "Building announcements"
+
+
+def test_a_group_named_from_its_members_keeps_that_name_when_they_change(
+    redis: FakeRedis,
+) -> None:
+    arrives = (message("m1", NAMELESS, "Hello", sender=DANA, at=T),)
+    _names(
+        FakeClient(
+            groups={NAMELESS: ""},
+            members={NAMELESS: [DANA]},
+            contacts=CONTACTS,
+            arrives=arrives,
+        )
+    )
+
+    names = _names(
+        FakeClient(
+            groups={NAMELESS: ""},
+            members={NAMELESS: [DANA, NOAM]},
+            contacts=CONTACTS,
+            arrives=arrives,
+        )
+    )
+
+    # The answer is kept under the name, so the name stays as it was.
+    assert names[NAMELESS] == "Dana Levi"

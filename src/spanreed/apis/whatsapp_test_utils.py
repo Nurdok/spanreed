@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Callable
 
-from neonize.proto.Neonize_pb2 import JID, ContactInfo, GroupInfo
+from neonize.proto.Neonize_pb2 import JID, ContactInfo, Device, GroupInfo
 from neonize.proto.Neonize_pb2 import HistorySync as HistorySyncEv
 from neonize.proto.Neonize_pb2 import Message as MessageEv
 
@@ -104,6 +104,10 @@ class FakeClient:
         linked: bool = True,
         arrives: tuple[Any, ...] = (),
         groups: dict[str, str] | None = None,
+        members: dict[str, list[str]] | None = None,
+        communities: dict[str, str] | None = None,
+        outside: dict[str, str] | None = None,
+        me: str = "972500000000@s.whatsapp.net",
         contacts: dict[str, str] | None = None,
         phones: dict[str, str] | None = None,
         pairs: bool = True,
@@ -112,6 +116,12 @@ class FakeClient:
         self.linked = linked
         self.arrives = arrives
         self.groups = groups or {}
+        # The members of a group, and the community that a group announces in.
+        self.members = members or {}
+        self.communities = communities or {}
+        # Groups that WhatsApp knows of but the user is not in, by name.
+        self.outside = outside or {}
+        self.me = me
         self.contact = _Contacts(contacts or {})
         self.phones = phones or {}
         self.pairs = pairs
@@ -173,14 +183,27 @@ class FakeClient:
             asyncio.ensure_future(self._hand_over())
         return "ABCD-1234"
 
+    def _group(self, address: str) -> GroupInfo:
+        group = GroupInfo()
+        group.JID.CopyFrom(jid(address))
+        group.GroupName.Name = self.groups.get(address, self.outside.get(address, ""))
+        for member in self.members.get(address, []):
+            group.Participants.add().JID.CopyFrom(jid(member))
+        if address in self.communities:
+            group.GroupIsDefaultSub.IsDefaultSubGroup = True
+            group.GroupLinkedParent.LinkedParentJID.CopyFrom(
+                jid(self.communities[address])
+            )
+        return group
+
     async def get_joined_groups(self) -> list[GroupInfo]:
-        found = []
-        for address, name in self.groups.items():
-            group = GroupInfo()
-            group.JID.CopyFrom(jid(address))
-            group.GroupName.Name = name
-            found.append(group)
-        return found
+        return [self._group(address) for address in self.groups]
+
+    async def get_group_info(self, group: JID) -> GroupInfo:
+        return self._group(f"{group.User}@{group.Server}")
+
+    async def get_me(self) -> Device:
+        return Device(JID=jid(self.me))
 
     async def build_reaction(
         self, chat: JID, sender: JID, message_id: str, reaction: str
