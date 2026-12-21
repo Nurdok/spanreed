@@ -475,12 +475,21 @@ class Session:
             # WhatsApp answers nothing about an account to a stranger.
             return found
         try:
-            for group in await self._client.get_joined_groups():
-                chat_id = _address_of(group.JID)
-                name = _group_name(chat_id, str(group.GroupName.Name), known)
-                found[chat_id] = Chat(chat_id, name, True)
+            groups = list(await self._client.get_joined_groups())
         except Exception:
             _logger.exception("Could not read the groups of the account.")
+            groups = []
+        named = {
+            _address_of(g.JID): str(g.GroupName.Name)
+            for g in groups
+            if str(g.GroupName.Name).strip()
+        }
+        for group in groups:
+            chat_id = _address_of(group.JID)
+            name = _group_name(chat_id, str(group.GroupName.Name), known)
+            if name == chat_id:
+                name = await self._name_for_nameless(group, named) or chat_id
+            found[chat_id] = Chat(chat_id, name, True)
         for raw in self._raws.values():
             if raw.chat_id in found:
                 continue
@@ -492,6 +501,47 @@ class Session:
                 name, phone = await self._person(raw.chat_id)
                 found[raw.chat_id] = Chat(raw.chat_id, name, False, phone)
         return found
+
+    async def _name_for_nameless(self, group: Any, named: dict[str, str]) -> str:
+        """Return a name for a group that WhatsApp gives none, as the phone shows it.
+
+        The announcements of a community go by the name of the community.
+        Any other group without a name goes by the names of its members,
+        the user left out. Nothing if neither can be found.
+        """
+        try:
+            if group.GroupIsDefaultSub.IsDefaultSubGroup and str(
+                group.GroupLinkedParent.LinkedParentJID.User
+            ):
+                parent = group.GroupLinkedParent.LinkedParentJID
+                community = named.get(_address_of(parent), "")
+                if not community.strip():
+                    info = await self._client.get_group_info(parent)
+                    community = str(info.GroupName.Name)
+                if community.strip():
+                    return f"{community.strip()} announcements"
+            return await self._members_name(group)
+        except Exception:
+            _logger.debug("No name for a group without one.", exc_info=True)
+            return ""
+
+    async def _members_name(self, group: Any) -> str:
+        """Return the names of the members of a group, as "A, B and 3 more"."""
+        me = await self._client.get_me()
+        mine = {str(me.JID.User), str(me.LID.User)} - {""}
+        names = []
+        for member in group.Participants:
+            if {str(member.JID.User), str(member.LID.User)} & mine:
+                continue
+            who = member.PhoneNumber if str(member.PhoneNumber.User) else member.JID
+            name, _ = await self._person(_address_of(who), str(member.DisplayName))
+            names.append(name)
+        shown, rest = names[:MEMBERS_NAMED], len(names) - MEMBERS_NAMED
+        if rest > 0:
+            return f"{', '.join(shown)} and {rest} more"
+        if len(shown) > 1:
+            return f"{', '.join(shown[:-1])} and {shown[-1]}"
+        return "".join(shown)
 
     async def _person(self, address: str, push_name: str = "") -> tuple[str, str]:
         """Return the name of a person, and their phone number if it shows.
@@ -759,6 +809,8 @@ class WhatsApp:
 # How long the setup stays connected after linking, for what the phone
 # sends a new device: the names of the contacts among it.
 SETUP_DRAIN_S = 45.0
+# How many members name a group that WhatsApp gives no name.
+MEMBERS_NAMED = 3
 # How many chats the setup names of those that are read.
 CHATS_SHOWN = 40
 
