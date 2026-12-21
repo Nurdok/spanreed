@@ -1017,3 +1017,35 @@ def test_a_group_named_from_its_members_keeps_that_name_when_they_change(
 
     # The answer is kept under the name, so the name stays as it was.
     assert names[NAMELESS] == "Dana Levi"
+
+
+def test_a_group_the_list_leaves_unnamed_takes_its_name_from_asking_for_it(
+    redis: FakeRedis,
+) -> None:
+    client = FakeClient(
+        groups={NAMELESS: ""},
+        alone={NAMELESS: "Lunch & beer"},
+        members={NAMELESS: [DANA, NOAM]},
+        contacts=CONTACTS,
+        arrives=(message("m1", NAMELESS, "Hello", sender=DANA, at=T),),
+    )
+
+    assert _names(client)[NAMELESS] == "Lunch & beer"
+
+
+def test_messages_go_to_workflows_by_the_name_their_chat_has_now(
+    redis: FakeRedis,
+) -> None:
+    first = (message("m1", NAMELESS, "Lunch on Thursday?", sender=DANA, at=T),)
+    later = (message("m2", NAMELESS, "Works for me", sender=NOAM, at=T + 60),)
+    config = UserConfig(chats=["Lunch & beer"])
+
+    async def scenario() -> list[tuple[str, str]]:
+        # The first message came while WhatsApp gave the group no name.
+        with _with(FakeClient(groups={NAMELESS: ""}, arrives=first)):
+            await _whatsapp().sync(config)
+        with _with(FakeClient(groups={NAMELESS: "Lunch & beer"}, arrives=later)):
+            await _whatsapp().sync(config)
+        return [(m.id, m.chat) for m in await _whatsapp().messages_to_read(config)]
+
+    assert asyncio.run(scenario()) == [("m1", "Lunch & beer"), ("m2", "Lunch & beer")]
