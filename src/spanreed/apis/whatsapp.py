@@ -570,13 +570,45 @@ class Session:
 
         try:
             chat = build_jid(*message.chat_id.split("@", 1))
-            sender = build_jid(*message.reacted_to_as.split("@", 1))
+            sender = await self._sender_for_reaction(message)
+            _logger.info(
+                "Reacting to message %s in %s, sent by a %s id.",
+                message.id,
+                message.chat_id,
+                sender.Server,
+            )
             reaction = await self._client.build_reaction(
                 chat, sender, message.id, emoji
             )
             await self._client.send_message(chat, reaction)
         except Exception as e:
             raise WhatsAppError(f"WhatsApp did not take the reaction: {e}") from e
+
+    async def _sender_for_reaction(self, message: ChatMessage) -> Any:
+        """Return who sent a message, as a reaction to it has to name them.
+
+        In a group, the phone knows the messages of others by the hidden id
+        (LID) that WhatsApp gives each person, not by their phone number. A
+        reaction whose key names the sender by phone number reaches the
+        phone, which shows "You reacted" in the chat list, but it lands on
+        no message in the group. So a sender that was kept by phone number
+        is named by their LID, when the device knows it.
+        """
+        from neonize.utils.jid import build_jid
+
+        user, _, server = message.reacted_to_as.partition("@")
+        sender = build_jid(user, server)
+        if not message.is_group or message.from_me or server != PHONE_SERVER:
+            return sender
+        try:
+            lid = await self._client.get_lid_from_pn(sender)
+        except Exception:
+            _logger.info("No LID is known for the sender of %s.", message.id)
+            return sender
+        if not lid.User:
+            return sender
+        # Without the device that the library may add to it.
+        return build_jid(*_address(str(lid.User), "lid").split("@", 1))
 
 
 def _decode(raw: Any) -> str:
