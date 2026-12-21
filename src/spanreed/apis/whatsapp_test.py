@@ -799,3 +799,85 @@ def test_setting_up_while_whatsapp_does_not_answer_says_so(redis: FakeRedis) -> 
     assert _said(bot) == [
         "WhatsApp can't be set up now: WhatsApp did not answer in time."
     ]
+
+
+def test_a_group_that_whatsapp_names_with_nothing_is_not_asked_about(
+    redis: FakeRedis,
+) -> None:
+    nameless = "120363000000000009@g.us"
+    client = FakeClient(
+        groups={**GROUPS, nameless: ""},
+        arrives=(
+            message("m1", nameless, "Hello", sender=DANA, at=T),
+            message("m2", FAMILY, "Dinner on Friday?", sender=DANA, at=T + 1),
+        ),
+    )
+    with _with(client):
+        asyncio.run(_whatsapp().sync(UserConfig()))
+
+    chats = {c.id: c.name for c in asyncio.run(_whatsapp().known_chats())}
+    bot = _ask(redis, 1)
+
+    # It goes by its id, which says it has no name, and only Family is asked.
+    assert chats[nameless] == nameless
+    questions = [call.args[0] for call in bot.request_user_choice.await_args_list]
+    assert questions == [
+        "WhatsApp: a message came in the group “Family”. Should Spanreed read "
+        "this chat?"
+    ]
+    assert _config(redis) == {"chats": [], "ignored": ["Family"]}
+
+
+def test_a_group_that_whatsapp_names_with_nothing_keeps_the_name_it_had(
+    redis: FakeRedis,
+) -> None:
+    arrives = (message("m1", FAMILY, "Dinner on Friday?", sender=DANA, at=T),)
+
+    async def scenario() -> list[str]:
+        with _with(FakeClient(groups=GROUPS, arrives=arrives)):
+            await _whatsapp().sync(UserConfig())
+        with _with(FakeClient(groups={FAMILY: " "}, arrives=arrives)):
+            await _whatsapp().sync(UserConfig())
+        return [chat.name for chat in await _whatsapp().known_chats()]
+
+    assert asyncio.run(scenario()) == ["Family"]
+
+
+def test_a_chat_whose_answer_does_not_hold_is_asked_about_once(
+    redis: FakeRedis,
+) -> None:
+    nameless = "120363000000000009@g.us"
+    client = FakeClient(
+        groups=GROUPS,
+        arrives=(message("m1", FAMILY, "Dinner on Friday?", sender=DANA, at=T),),
+    )
+    with _with(client):
+        asyncio.run(_whatsapp().sync(UserConfig()))
+    # A chat that the settings can't name: an answer to it never holds.
+    stuck = Chat(nameless, "", True)
+
+    async def waiting(self: Any, config: UserConfig) -> list[Chat]:
+        return [stuck]
+
+    with patch.object(WhatsApp, "waiting", new=waiting):
+        bot = _ask(redis, 0, 0, 0)
+
+    assert bot.request_user_choice.await_count == 1
+
+
+def test_empty_entries_left_in_the_settings_are_dropped_with_the_next_answer(
+    redis: FakeRedis,
+) -> None:
+    redis.strings["config:plugin:name=whatsapp:user_id=4"] = json.dumps(
+        {"chats": ["", "Work"], "ignored": ["", " "]}
+    )
+    client = FakeClient(
+        groups=GROUPS,
+        arrives=(message("m1", FAMILY, "Dinner on Friday?", sender=DANA, at=T),),
+    )
+    with _with(client):
+        asyncio.run(_whatsapp().sync(UserConfig()))
+
+    _ask(redis, 0)
+
+    assert _config(redis) == {"chats": ["Work", "Family"], "ignored": []}
