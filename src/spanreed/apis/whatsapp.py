@@ -40,7 +40,7 @@ import os
 import pathlib
 import time
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Callable
 
 from spanreed.config_form import HELP_KEY
@@ -486,7 +486,10 @@ class Session:
         }
         for group in groups:
             chat_id = _address_of(group.JID)
-            name = _group_name(chat_id, str(group.GroupName.Name), known)
+            given = str(group.GroupName.Name)
+            if not given.strip():
+                given = await self._asked_name(group)
+            name = _group_name(chat_id, given, known)
             if name == chat_id:
                 name = await self._name_for_nameless(group, named) or chat_id
             found[chat_id] = Chat(chat_id, name, True)
@@ -501,6 +504,17 @@ class Session:
                 name, phone = await self._person(raw.chat_id)
                 found[raw.chat_id] = Chat(raw.chat_id, name, False, phone)
         return found
+
+    async def _asked_name(self, group: Any) -> str:
+        """Return the name of a group as WhatsApp gives it when asked for that one.
+
+        The list of groups can leave a name out that the group has.
+        """
+        try:
+            return str((await self._client.get_group_info(group.JID)).GroupName.Name)
+        except Exception:
+            _logger.debug("No name for a group, asked alone.", exc_info=True)
+            return ""
 
     async def _name_for_nameless(self, group: Any, named: dict[str, str]) -> str:
         """Return a name for a group that WhatsApp gives none, as the phone shows it.
@@ -802,13 +816,18 @@ class WhatsApp:
         )
 
     async def messages_to_read(self, config: "UserConfig") -> list[ChatMessage]:
-        """Return the kept messages of the chats that the user reads."""
+        """Return the kept messages of the chats that the user reads.
+
+        Each goes by the name its chat has now, not the one it had when the
+        message came: a group can get a name, or another one, meanwhile.
+        """
         known = {chat.id: chat for chat in await self.known_chats()}
-        return [
-            m
-            for m in await self.messages()
-            if config.standing(await self._chat_of(m, known)) == READ
-        ]
+        found = []
+        for message in await self.messages():
+            chat = await self._chat_of(message, known)
+            if config.standing(chat) == READ:
+                found.append(replace(message, chat=chat.name, is_group=chat.is_group))
+        return found
 
     async def waiting(self, config: "UserConfig") -> list[Chat]:
         """Return the chats with kept messages that the user was not asked about.

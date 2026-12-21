@@ -107,6 +107,7 @@ class FakeClient:
         members: dict[str, list[str]] | None = None,
         communities: dict[str, str] | None = None,
         outside: dict[str, str] | None = None,
+        alone: dict[str, str] | None = None,
         me: str = "972500000000@s.whatsapp.net",
         contacts: dict[str, str] | None = None,
         phones: dict[str, str] | None = None,
@@ -121,6 +122,8 @@ class FakeClient:
         self.communities = communities or {}
         # Groups that WhatsApp knows of but the user is not in, by name.
         self.outside = outside or {}
+        # Names that a group has only when asked for alone.
+        self.alone = alone or {}
         self.me = me
         self.contact = _Contacts(contacts or {})
         self.phones = phones or {}
@@ -200,7 +203,11 @@ class FakeClient:
         return [self._group(address) for address in self.groups]
 
     async def get_group_info(self, group: JID) -> GroupInfo:
-        return self._group(f"{group.User}@{group.Server}")
+        address = f"{group.User}@{group.Server}"
+        found = self._group(address)
+        if address in self.alone:
+            found.GroupName.Name = self.alone[address]
+        return found
 
     async def get_me(self) -> Device:
         return Device(JID=jid(self.me))
