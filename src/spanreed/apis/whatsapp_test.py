@@ -421,6 +421,37 @@ def test_a_reaction_goes_to_a_kept_message_and_what_arrives_meanwhile_is_kept(
     assert kept == ["m1", "m2"]
 
 
+def test_a_reaction_in_a_group_names_a_sender_kept_by_phone_number_by_their_lid(
+    redis: FakeRedis,
+) -> None:
+    # The phone knows the messages of others in a group by their LID: a
+    # reaction that names the sender by phone number lands on no message.
+    lid = "186955815997495@lid"
+    client = FakeClient(
+        groups=GROUPS,
+        arrives=(
+            message("m1", FAMILY, "Listen to this", sender=DANA, at=T),
+            message("m2", FAMILY, "And this", sender=NOAM, at=T + 1),
+        ),
+    )
+    client.lids = {DANA: lid}
+    config = UserConfig(chats=["Family"])
+
+    async def scenario() -> None:
+        await _whatsapp().sync(config)
+        await _whatsapp().react(config, "m1", "✅")
+        # Noam's LID is not known: the phone number is all there is.
+        await _whatsapp().react(config, "m2", "✅")
+
+    with _with(client):
+        asyncio.run(scenario())
+
+    assert client.reactions == [
+        (FAMILY, lid, "m1", "✅"),
+        (FAMILY, NOAM, "m2", "✅"),
+    ]
+
+
 def test_a_reaction_to_a_message_of_a_person_or_of_the_user_names_its_sender(
     redis: FakeRedis,
 ) -> None:

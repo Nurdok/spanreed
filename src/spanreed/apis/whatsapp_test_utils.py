@@ -200,3 +200,12 @@ class FakeClient:
 
     async def get_pn_from_lid(self, who: JID) -> JID:
         return jid(self.phones[f"{who.User}@{who.Server}"])
+
+    # The hidden id (LID) of a person, by phone number, that the device knows.
+    lids: dict[str, str] = {}
+
+    async def get_lid_from_pn(self, who: JID) -> JID:
+        found = self.lids.get(f"{who.User}@{who.Server}")
+        if found is None:
+            raise RuntimeError("no LID for this phone number")
+        return jid(found, device=3)
