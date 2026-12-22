@@ -49,6 +49,25 @@ def message(
     return event
 
 
+def picture(
+    message_id: str,
+    chat: str,
+    caption: str = "",
+    *,
+    sender: str = "",
+    at: int = 1_800_000_000,
+    size: int = 1000,
+) -> MessageEv:
+    """Return a picture as it arrives, which a ``FakeClient`` downloads by its id."""
+    event = message(message_id, chat, "", sender=sender, at=at)
+    image = event.Message.imageMessage
+    image.mimetype = "image/jpeg"
+    image.caption = caption
+    image.fileLength = size
+    image.directPath = f"/{message_id}"
+    return event
+
+
 def history(chat: str, *entries: tuple[str, str, str, int]) -> HistorySyncEv:
     """Return a piece of history: (id, sender or "" for me, text, time) each."""
     event = HistorySyncEv()
@@ -139,6 +158,10 @@ class FakeClient:
         # The reactions that were sent: chat, sender, message id, emoji.
         self.reactions: list[tuple[str, str, str, str]] = []
         self.takes_reactions = True
+        # What a picture downloads as, by the id of its message. A picture
+        # that is not here fails to download.
+        self.downloads: dict[str, bytes] = {}
+        self.downloaded: list[str] = []
 
     def __call__(self, path: str) -> "FakeClient":
         self.path = path
@@ -227,6 +250,13 @@ class FakeClient:
             raise RuntimeError("not-authorized")
         assert message[0] == f"{to.User}@{to.Server}"
         self.reactions.append(message)
+
+    async def download_any(self, message: Any) -> bytes:
+        message_id = str(message.imageMessage.directPath).lstrip("/")
+        self.downloaded.append(message_id)
+        if message_id not in self.downloads:
+            raise RuntimeError("download failed with status code 410")
+        return self.downloads[message_id]
 
     async def get_pn_from_lid(self, who: JID) -> JID:
         return jid(self.phones[f"{who.User}@{who.Server}"])

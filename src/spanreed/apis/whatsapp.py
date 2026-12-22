@@ -18,9 +18,14 @@ chat is dropped as it arrives, before anything is stored.
 The one thing the device sends is a reaction to a kept message, when a
 workflow asks for it: ``react``. It goes out as the user's own.
 
+A picture of a kept message is downloaded while the device is connected,
+and kept as long as its message. A picture that is meant to be seen once
+is not.
+
 On disk, in ``SPANREED_DATA_DIR`` (``~/.spanreed`` unless set):
 
-- ``whatsapp/user-{id}.db``   the keys of the linked device (SQLite)
+- ``whatsapp/user-{id}.db``          the keys of the linked device (SQLite)
+- ``whatsapp/pictures/user-{id}/``   the pictures of kept messages, by id
 
 Redis keys:
 
@@ -38,6 +43,7 @@ import json
 import logging
 import os
 import pathlib
+import re
 import time
 import uuid
 from dataclasses import asdict, dataclass, field, replace
@@ -69,6 +75,9 @@ DRAIN_MAX_S = 300.0
 # code entered after that fails on the phone, so the code is asked for right
 # after connecting and the wait ends before the connection does.
 PAIR_TIMEOUT_S = 140.0
+
+# The largest picture that is downloaded. Claude reads pictures of up to 5 MB.
+MAX_PICTURE_BYTES = 5 * 1024 * 1024
 
 GROUP_SERVER = "g.us"
 PHONE_SERVER = "s.whatsapp.net"
@@ -154,11 +163,18 @@ class ChatMessage:
     # The id that WhatsApp gives who sent it, which a reaction to the
     # message names. Empty for a message that was kept before it was.
     sender_id: str = ""
+    # The MIME type of the picture that is kept with the message, which
+    # ``text`` is the caption of. Empty for a message without one.
+    picture: str = ""
 
-    def line(self, tz: datetime.tzinfo) -> str:
-        """Return the message as a line of a transcript."""
+    def line(self, tz: datetime.tzinfo, label: str = "") -> str:
+        """Return the message as a line of a transcript.
+
+        ``label`` goes before the text, such as “(picture 1)”.
+        """
         at = datetime.datetime.fromtimestamp(self.timestamp, tz)
-        return f"[{at:%Y-%m-%d %H:%M}] {self.sender}: {self.text}"
+        said = " ".join(part for part in (label, self.text) if part)
+        return f"[{at:%Y-%m-%d %H:%M}] {self.sender}: {said}"
 
     @property
     def reacted_to_as(self) -> str:
@@ -186,6 +202,8 @@ class _Raw:
     # Whether it came in the history that the phone sends a new device,
     # and not as a message that arrived.
     history: bool = False
+    # The message of the library that holds a picture, to download it by.
+    picture: Any = None
 
 
 def data_dir() -> pathlib.Path:
@@ -198,6 +216,16 @@ def data_dir() -> pathlib.Path:
 def session_path(user_id: int) -> pathlib.Path:
     """Return the file that holds the keys of a user's linked device."""
     return data_dir() / "whatsapp" / f"user-{user_id}.db"
+
+
+def pictures_dir(user_id: int) -> pathlib.Path:
+    """Return the folder that holds the pictures of a user's kept messages."""
+    return data_dir() / "whatsapp" / "pictures" / f"user-{user_id}"
+
+
+def _picture_path(user_id: int, message_id: str) -> pathlib.Path:
+    """Return the file of the picture of a kept message."""
+    return pictures_dir(user_id) / re.sub(r"[^A-Za-z0-9_-]", "_", message_id)
 
 
 def _address(user: str, server: str) -> str:
@@ -242,12 +270,48 @@ def text_of(message: Any) -> str:
     return ""
 
 
+def picture_of(message: Any) -> Any:
+    """Return the part of a WhatsApp message that holds a picture, or ``None``.
+
+    A sticker is no picture, and neither is one that is meant to be seen
+    once: that one is not kept.
+    """
+    if message.HasField("ephemeralMessage"):
+        return picture_of(message.ephemeralMessage.message)
+    if message.HasField("viewOnceMessage") or message.HasField("viewOnceMessageV2"):
+        return None
+    if message.HasField("imageMessage") and not message.imageMessage.viewOnce:
+        return message
+    return None
+
+
+def picture_type(picture: Any) -> str:
+    """Return the MIME type of a picture that ``picture_of`` gave."""
+    given = str(picture.imageMessage.mimetype).split(";")[0].strip().lower()
+    return given if given.startswith("image/") else "image/jpeg"
+
+
+def sniffed_type(data: bytes) -> str:
+    """Return the MIME type of a picture by its first bytes, JPEG if unknown."""
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:4] == b"GIF8":
+        return "image/gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return "image/jpeg"
+
+
 def raw_from_event(event: Any) -> _Raw | None:
-    """Return a message that arrived now, or ``None`` if it has no words."""
+    """Return a message that arrived now, or ``None`` if it has no words.
+
+    A picture without a caption is a message too.
+    """
     info, source = event.Info, event.Info.MessageSource
     text = text_of(event.Message).strip()
+    picture = picture_of(event.Message)
     chat_id = _address_of(source.Chat)
-    if not text or not chat_id or source.Chat.Server == "broadcast":
+    if not (text or picture) or not chat_id or source.Chat.Server == "broadcast":
         return None
     return _Raw(
         id=str(info.ID),
@@ -257,11 +321,12 @@ def raw_from_event(event: Any) -> _Raw | None:
         from_me=bool(source.IsFromMe),
         timestamp=_seconds(int(info.Timestamp)),
         text=text,
+        picture=picture,
     )
 
 
 def raws_from_history(event: Any) -> list[_Raw]:
-    """Return the messages with words in a piece of history from the phone."""
+    """Return the messages with words or a picture in history from the phone."""
     found = []
     for conversation in event.Data.conversations:
         chat_id = _plain(str(conversation.ID))
@@ -270,7 +335,8 @@ def raws_from_history(event: Any) -> list[_Raw]:
         for entry in conversation.messages:
             web = entry.message
             text = text_of(web.message).strip()
-            if not text or not web.key.ID:
+            picture = picture_of(web.message)
+            if not (text or picture) or not web.key.ID:
                 continue
             sender = web.key.participant or web.participant
             if not sender and not web.key.fromMe:
@@ -285,6 +351,7 @@ def raws_from_history(event: Any) -> list[_Raw]:
                     timestamp=_seconds(int(web.messageTimestamp)),
                     text=text,
                     history=True,
+                    picture=picture,
                 )
             )
     return found
@@ -315,8 +382,9 @@ class Session:
     """One connection of the linked device, from connect to disconnect.
 
     Use it as ``async with``. Inside, ``paired`` says whether WhatsApp knows
-    the device. Every message with words that arrives is held in memory
-    until ``messages`` gives it a name: nothing is stored here.
+    the device. Every message with words or a picture that arrives is held
+    in memory until ``messages`` gives it a name, and the pictures of the
+    messages it gives are in ``pictures``: nothing is stored here.
     """
 
     def __init__(
@@ -333,6 +401,8 @@ class Session:
         self._synced = asyncio.Event()
         self._last_message = 0.0
         self.paired = False
+        # The pictures of the messages that ``messages`` gave, by message id.
+        self.pictures: dict[str, bytes] = {}
 
     async def __aenter__(self) -> "Session":
         """Connect, and wait until WhatsApp takes the device or asks to link it."""
@@ -588,7 +658,9 @@ class Session:
         """Return the messages to keep that arrived, oldest first.
 
         ``keep`` gets the chat of a message and whether the message is from
-        the history of the phone. The rest is forgotten here.
+        the history of the phone. The rest is forgotten here. The picture of
+        a message to keep is downloaded into ``pictures``. A message that is
+        only a picture that can't be downloaded is left out.
         """
         chats = await self.chats(known)
         kept: list[ChatMessage] = []
@@ -612,6 +684,11 @@ class Session:
                         raw.sender_id, own_names.get(raw.sender_id, "")
                     )
                 sender = names[raw.sender_id]
+            picture = await self._download(raw)
+            if not raw.text and picture is None:
+                continue
+            if picture is not None:
+                self.pictures[raw.id] = picture
             kept.append(
                 ChatMessage(
                     id=raw.id,
@@ -623,10 +700,32 @@ class Session:
                     timestamp=raw.timestamp,
                     text=raw.text,
                     sender_id=raw.sender_id,
+                    picture=picture_type(raw.picture) if picture is not None else "",
                 )
             )
         self._raws.clear()
         return kept
+
+    async def _download(self, raw: _Raw) -> bytes | None:
+        """Return the picture of a message, or ``None`` if it has none or it fails.
+
+        A picture older than messages are kept for is not downloaded, nor
+        one that is too large to read.
+        """
+        if raw.picture is None or raw.timestamp < time.time() - KEEP_S:
+            return None
+        if int(raw.picture.imageMessage.fileLength) > MAX_PICTURE_BYTES:
+            _logger.info("The picture of %s is too large to keep.", raw.id)
+            return None
+        try:
+            data = await self._client.download_any(raw.picture)
+        except Exception:
+            # WhatsApp keeps media for a while only.
+            _logger.info("The picture of %s could not be downloaded.", raw.id)
+            return None
+        if not data or len(data) > MAX_PICTURE_BYTES:
+            return None
+        return bytes(data)
 
     async def react(self, message: ChatMessage, emoji: str) -> None:
         """Put a reaction of the user on a message. No emoji takes it off."""
@@ -783,6 +882,15 @@ class WhatsApp:
                 self._key("chats"),
                 mapping={c.id: json.dumps(asdict(c)) for c in chats.values()},
             )
+        for message in messages:
+            data = session.pictures.get(message.id)
+            if data is not None:
+                self._keep_picture(message.id, data)
+            elif not message.picture:
+                # It came again, and its picture could not be downloaded
+                # this time: the one from before is still there.
+                before = self.picture_of(message)
+                message.picture = sniffed_type(before) if before else ""
         if messages:
             await redis_api.hset(
                 self._key("messages"),
@@ -791,12 +899,39 @@ class WhatsApp:
         await self._forget_old()
         return len(messages)
 
+    def _keep_picture(self, message_id: str, data: bytes) -> None:
+        """Write the picture of a kept message, for the user's eyes only."""
+        folder = pictures_dir(self._user.id)
+        folder.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(OSError):
+            folder.chmod(0o700)
+        path = _picture_path(self._user.id, message_id)
+        path.write_bytes(data)
+        with contextlib.suppress(OSError):
+            path.chmod(0o600)
+
+    def picture_of(self, message: ChatMessage) -> bytes | None:
+        """Return the picture that is kept with a message, if there is one."""
+        try:
+            return _picture_path(self._user.id, message.id).read_bytes()
+        except OSError:
+            return None
+
+    async def _forget(self, message_ids: list[str]) -> None:
+        """Drop kept messages and their pictures."""
+        if not message_ids:
+            return
+        await redis_api.hdel(self._key("messages"), *message_ids)
+        for message_id in message_ids:
+            with contextlib.suppress(OSError):
+                _picture_path(self._user.id, message_id).unlink()
+
     async def _forget_old(self) -> None:
         """Drop the kept messages that are older than they are kept for."""
         oldest = time.time() - KEEP_S
-        old = [m.id for m in await self.messages() if m.timestamp < oldest]
-        if old:
-            await redis_api.hdel(self._key("messages"), *old)
+        await self._forget(
+            [m.id for m in await self.messages() if m.timestamp < oldest]
+        )
 
     async def messages(self) -> list[ChatMessage]:
         """Return every kept message, oldest first."""
@@ -851,8 +986,7 @@ class WhatsApp:
             for m in await self.messages()
             if config.standing(await self._chat_of(m, known)) == IGNORED
         ]
-        if gone:
-            await redis_api.hdel(self._key("messages"), *gone)
+        await self._forget(gone)
 
 
 # -- the plugin ------------------------------------------------------------------

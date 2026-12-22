@@ -18,6 +18,8 @@ from spanreed.apis.whatsapp import (
     WhatsAppError,
     WhatsAppPlugin,
     ask_about_new_chats,
+    picture_of,
+    pictures_dir,
     raw_from_event,
     raws_from_history,
     session_path,
@@ -30,6 +32,7 @@ from spanreed.apis.whatsapp_test_utils import (
     FakeClient,
     history,
     message,
+    picture,
 )
 from spanreed.plugin import Plugin
 from spanreed.test_utils import FakeRedis, mock_user_find_by_id
@@ -1049,3 +1052,147 @@ def test_messages_go_to_workflows_by_the_name_their_chat_has_now(
         return [(m.id, m.chat) for m in await _whatsapp().messages_to_read(config)]
 
     assert asyncio.run(scenario()) == [("m1", "Lunch & beer"), ("m2", "Lunch & beer")]
+
+
+# -- pictures ----------------------------------------------------------------------
+
+JPEG = b"\xff\xd8\xff\xe0 an invitation"
+
+
+def test_a_picture_is_a_message_even_without_a_caption() -> None:
+    plain = message("1", DANA, "").Message
+    image = type(plain)()
+    image.imageMessage.mimetype = "image/jpeg"
+    vanishing = type(plain)()
+    vanishing.ephemeralMessage.message.imageMessage.mimetype = "image/png"
+    sticker = type(plain)()
+    sticker.stickerMessage.mimetype = "image/webp"
+    once = type(plain)()
+    once.viewOnceMessage.message.imageMessage.mimetype = "image/jpeg"
+    marked_once = type(plain)()
+    marked_once.imageMessage.viewOnce = True
+
+    assert picture_of(image) is image
+    assert picture_of(vanishing) is not None
+    # A sticker is no picture, and one to be seen once is not kept.
+    assert [picture_of(m) for m in (sticker, once, marked_once)] == [None] * 3
+
+    raw = raw_from_event(picture("p1", FAMILY, sender=DANA, at=T))
+    assert raw is not None and (raw.id, raw.text) == ("p1", "")
+    assert raw.picture is not None
+
+
+def test_a_picture_in_the_history_from_the_phone_is_a_message() -> None:
+    event = history(FAMILY, ("h1", DANA, "", T))
+    event.Data.conversations[0].messages[
+        0
+    ].message.message.imageMessage.mimetype = "image/jpeg"
+
+    (raw,) = raws_from_history(event)
+
+    assert (raw.id, raw.text) == ("h1", "")
+    assert raw.picture is not None
+
+
+def test_the_picture_of_a_kept_message_is_kept_with_it(redis: FakeRedis) -> None:
+    client = FakeClient(
+        groups=GROUPS,
+        contacts=CONTACTS,
+        arrives=(
+            picture("p1", FAMILY, sender=DANA, at=T),
+            picture("p2", FAMILY, "The invitation", sender=DANA, at=T + 1),
+            picture("p3", DANA, at=T + 2),
+        ),
+    )
+    client.downloads = {"p1": JPEG, "p2": JPEG + b"2", "p3": JPEG + b"3"}
+
+    async def scenario() -> list[Any]:
+        await _whatsapp().sync(UserConfig(chats=["Family"], ignored=["Dana Levi"]))
+        return await _whatsapp().messages()
+
+    with _with(client):
+        kept = asyncio.run(scenario())
+
+    assert [(m.id, m.text, m.picture) for m in kept] == [
+        ("p1", "", "image/jpeg"),
+        ("p2", "The invitation", "image/jpeg"),
+    ]
+    assert [_whatsapp().picture_of(m) for m in kept] == [JPEG, JPEG + b"2"]
+    # Nothing of a chat that is ignored is downloaded or kept.
+    assert "p3" not in client.downloaded
+    assert sorted(p.name for p in pictures_dir(4).iterdir()) == ["p1", "p2"]
+    assert pictures_dir(4).stat().st_mode & 0o777 == 0o700
+    assert "an invitation" not in json.dumps(redis.hashes)
+
+
+def test_a_picture_that_cannot_be_downloaded_leaves_its_caption_only(
+    redis: FakeRedis,
+) -> None:
+    client = FakeClient(
+        groups=GROUPS,
+        arrives=(
+            picture("gone", FAMILY, sender=DANA, at=T),
+            picture("captioned", FAMILY, "Party at 5", sender=DANA, at=T + 1),
+            picture("huge", FAMILY, "Too big", sender=DANA, at=T + 2, size=6 << 20),
+        ),
+    )
+    client.downloads = {"huge": JPEG}
+
+    async def scenario() -> list[Any]:
+        await _whatsapp().sync(UserConfig(chats=["Family"]))
+        return await _whatsapp().messages()
+
+    with _with(client):
+        kept = asyncio.run(scenario())
+
+    assert [(m.id, m.text, m.picture) for m in kept] == [
+        ("captioned", "Party at 5", ""),
+        ("huge", "Too big", ""),
+    ]
+    # A picture that is too large is not even downloaded.
+    assert "huge" not in client.downloaded
+
+
+def test_a_picture_that_comes_again_keeps_the_one_from_before(
+    redis: FakeRedis,
+) -> None:
+    arrives = (picture("p1", FAMILY, "Party", sender=DANA, at=T),)
+
+    async def scenario() -> list[Any]:
+        first = FakeClient(groups=GROUPS, arrives=arrives)
+        first.downloads = {"p1": JPEG}
+        with _with(first):
+            await _whatsapp().sync(UserConfig(chats=["Family"]))
+        with _with(FakeClient(groups=GROUPS, arrives=arrives)):
+            await _whatsapp().sync(UserConfig(chats=["Family"]))
+        return await _whatsapp().messages()
+
+    (kept,) = asyncio.run(scenario())
+
+    assert kept.picture == "image/jpeg"
+    assert _whatsapp().picture_of(kept) == JPEG
+
+
+def test_a_picture_goes_with_its_message(redis: FakeRedis) -> None:
+    old = T + 100 - whatsapp.KEEP_S + 10
+    client = FakeClient(
+        groups=GROUPS,
+        contacts=CONTACTS,
+        arrives=(
+            picture("old", FAMILY, sender=DANA, at=old),
+            picture("p2", DANA, at=T),
+        ),
+    )
+    client.downloads = {"old": JPEG, "p2": JPEG}
+
+    async def scenario() -> list[Any]:
+        await _whatsapp().sync(UserConfig(chats=["Family", "Dana Levi"]))
+        with patch("spanreed.apis.whatsapp.time.time", return_value=float(T + 100)):
+            await _whatsapp().forget_ignored(UserConfig(ignored=["Dana Levi"]))
+        with patch("spanreed.apis.whatsapp.time.time", return_value=float(T + 200)):
+            await _whatsapp()._forget_old()
+        return await _whatsapp().messages()
+
+    with _with(client):
+        assert asyncio.run(scenario()) == []
+    assert list(pictures_dir(4).iterdir()) == []
