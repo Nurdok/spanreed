@@ -1,18 +1,19 @@
 {
   "id": "whatsapp-calendar-events",
   "name": "WhatsApp → calendar events",
-  "description": "Every 4 hours, reads the new messages of the WhatsApp chats you said to read, has Claude find the events they agree on, and adds to Google Calendar the ones you say yes to.",
+  "description": "Every 4 hours, reads the new messages of the WhatsApp chats you said to read, has Claude find the events they agree on, invitations in pictures included, and adds to Google Calendar the ones you say yes to.",
   "requires": ["whatsapp", "claude", "google-calendar"],
   "trigger": {
     "block": "whatsapp.new-messages",
-    "params": {"every": 4, "unit": "hours", "chats": []}
+    "params": {"every": 4, "unit": "hours", "chats": [], "pictures": true}
   },
   "steps": [
     {
       "id": "read",
       "block": "claude.ask",
       "inputs": {
-        "instructions": "You read WhatsApp messages and find the events in them that belong in the reader's calendar: something that happens at a time or on a day and that the reader is to attend or to remember, such as a dinner, a meeting, a class, a birthday party or a deadline. Only what the chat settles on counts: a suggestion that nobody took up, a question, or a plan that was called off is not an event. Use the earlier messages to understand the new ones, but report only events that the new messages bring or change. Work out a date such as “tomorrow” or “on Friday” from the day the message was sent. Write the title in the language of the messages. If there are no events, give an empty list.",
+        "instructions": "You read WhatsApp messages and find the events in them that belong in the reader's calendar: something that happens at a time or on a day and that the reader is to attend or to remember, such as a dinner, a meeting, a class, a birthday party or a deadline. Only what the chat settles on counts: a suggestion that nobody took up, a question, or a plan that was called off is not an event. Use the earlier messages to understand the new ones, but report only events that the new messages bring or change. Work out a date such as “tomorrow” or “on Friday” from the day the message was sent. Write the title in the language of the messages. Some messages are pictures, such as an invitation: the pictures come before the messages, in order, and “(picture 1)” marks the message of the first. Read a picture as what its message says, together with its caption. If there are no events, give an empty list.",
+        "files": "{{ trigger.pictures }}",
         "prompt": "It is now {{ trigger.now }}. The chat is “{{ trigger.chat }}”.\n\nEarlier messages, for context:\n{{ trigger.earlier or '(none)' }}\n\nNew messages:\n{{ trigger.text }}",
         "schema": {
           "type": "object",

@@ -4,8 +4,9 @@ The plugin holds the linked device and the list of chats to read. The
 trigger here connects at an interval, takes what the device missed, and
 fires once for each chat that has new messages, with all of them: what a
 chat says is spread over messages, so a step that reads it wants them
-together. An action lists the chats that the device has seen, to choose
-from, and another reacts to a message.
+together. A workflow can have the pictures of the new messages too, to
+give Claude, which reads them. An action lists the chats that the device
+has seen, to choose from, and another reacts to a message.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ import json
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Callable, Literal
 
 from spanreed.apis.whatsapp import (
     Chat,
@@ -26,6 +27,7 @@ from spanreed.apis.whatsapp import (
     start_asking,
 )
 from spanreed.config_form import HELP_KEY, described
+from spanreed.workflows.files import File, file_of
 from spanreed.interaction import UserInteractionApi
 from spanreed.workflows.blocks import (
     Action,
@@ -45,6 +47,9 @@ _logger = logging.getLogger(__name__)
 FIRST_LOOK_BACK_S = 24 * 60 * 60
 # How many messages from before the new ones an event carries.
 EARLIER_MESSAGES = 15
+# How many pictures an event carries at most: those of the first new messages.
+MAX_PICTURES = 10
+_EXTENSIONS = {"image/png": ".png", "image/gif": ".gif", "image/webp": ".webp"}
 # Kept by the trigger while the user was told that the device is not linked.
 _TOLD = "told_not_paired"
 
@@ -62,6 +67,14 @@ class ChatFilter(Repeat):
             "all of them"
         },
     )
+    pictures: bool = field(
+        default=False,
+        metadata={
+            HELP_KEY: "Also pictures: a message that is only a picture is new "
+            "too, and the pictures of the new messages come with them, to "
+            "give Claude. Off: only messages with words, as their text"
+        },
+    )
 
 
 @dataclass
@@ -73,6 +86,11 @@ class Message:
     text: str = described("What it says")
     from_me: bool = described("Whether you sent it")
     id: str = described("The id that WhatsApp gives the message, to react to it by")
+    picture: int = described(
+        "For a message whose picture the event carries: which of the "
+        "pictures it is, from 1. The text is its caption. 0 otherwise",
+        default=0,
+    )
 
 
 @dataclass
@@ -101,6 +119,12 @@ class ChatMessages:
     )
     chat_id: str = described("The id that WhatsApp gives the chat")
     last_id: str = described("The id of the newest message")
+    pictures: list[File] = described(
+        "The pictures of the new messages, oldest first, if the trigger is "
+        "set to give them. In the text, “(picture 1)” marks the message of "
+        "the first. Empty otherwise",
+        default_factory=list,
+    )
 
 
 _Mark = tuple[int, set[str]]
@@ -125,12 +149,18 @@ def _after(cursor: str | None) -> tuple[_Mark, dict[str, _Mark]]:
     return (int(time.time()) - FIRST_LOOK_BACK_S, set()), {}
 
 
+def picture_file(number: int, kind: str, data: bytes) -> File:
+    """Return the picture of a message as a file: “picture 1.jpg”."""
+    return file_of(f"picture {number}{_EXTENSIONS.get(kind, '.jpg')}", kind, data)
+
+
 def chat_events(
     messages: list[ChatMessage],
     cursor: str | None,
     tz: datetime.tzinfo,
     now: datetime.datetime,
     done: dict[str, set[str]] | None = None,
+    picture: Callable[[ChatMessage], bytes | None] | None = None,
 ) -> tuple[list[ChatMessages], str | None]:
     """Return an event for each chat with messages after a cursor, and the next one.
 
@@ -144,9 +174,15 @@ def chat_events(
     stand before such a message: while the run for another chat fails, or
     after a run by hand. The messages of a chat up to the last of them are
     not new, whatever the cursor says.
+
+    ``picture`` gives the picture of a message, for a workflow that wants
+    them. Without it, the messages are their words only, and a message
+    that is only a picture is not there.
     """
     start, marks = _after(cursor)
     done = done or {}
+    if picture is None:
+        messages = [m for m in messages if m.text]
     by_chat: dict[str, list[ChatMessage]] = {}
     for message in messages:
         by_chat.setdefault(message.chat_id, []).append(message)
@@ -172,6 +208,19 @@ def chat_events(
         ids = {m.id for m in chat if m.timestamp == last}
         marks[chat_id] = (last, ids | had if last == at else ids)
         earlier = [m for m in chat if m not in new and m.timestamp <= new[0].timestamp]
+        pictures: list[File] = []
+        numbers: dict[str, int] = {}
+        for m in new:
+            data = picture(m) if picture and m.picture else None
+            if data and len(pictures) < MAX_PICTURES:
+                pictures.append(picture_file(len(pictures) + 1, m.picture, data))
+                numbers[m.id] = len(pictures)
+
+        def label(m: ChatMessage) -> str:
+            if picture is None or not m.picture:
+                return ""
+            return f"(picture {numbers[m.id]})" if m.id in numbers else "(picture)"
+
         events.append(
             ChatMessages(
                 chat=new[0].chat,
@@ -186,15 +235,21 @@ def chat_events(
                         text=m.text,
                         from_me=m.from_me,
                         id=m.id,
+                        picture=numbers.get(m.id, 0),
                     )
                     for m in new
                 ],
-                text="\n".join(m.line(tz) for m in new),
-                text_with_ids="\n".join(f"{m.id} | {m.line(tz)}" for m in new),
-                earlier="\n".join(m.line(tz) for m in earlier[-EARLIER_MESSAGES:]),
+                text="\n".join(m.line(tz, label(m)) for m in new),
+                text_with_ids="\n".join(
+                    f"{m.id} | {m.line(tz, label(m))}" for m in new
+                ),
+                earlier="\n".join(
+                    m.line(tz, label(m)) for m in earlier[-EARLIER_MESSAGES:]
+                ),
                 now=now.astimezone(tz).strftime("%A %Y-%m-%d %H:%M"),
                 chat_id=new[0].chat_id,
                 last_id=new[-1].id,
+                pictures=pictures,
             )
         )
     if not moved:
@@ -266,6 +321,7 @@ class NewMessages(PollTrigger[ChatFilter, ChatMessages]):
             ctx.user.tzinfo,
             datetime.datetime.fromtimestamp(time.time(), datetime.timezone.utc),
             _worked_to(await self._seen(ctx)),
+            whatsapp.picture_of if params.pictures else None,
         )
         return Poll(events=events, cursor=next_cursor)
 

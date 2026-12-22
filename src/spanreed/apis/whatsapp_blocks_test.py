@@ -61,6 +61,7 @@ def _message(
     chat_id: str = FAMILY,
     sender: str = "Dana Levi",
     from_me: bool = False,
+    picture: str = "",
 ) -> ChatMessage:
     return ChatMessage(
         id=message_id,
@@ -71,6 +72,7 @@ def _message(
         from_me=from_me,
         timestamp=at,
         text=text,
+        picture=picture,
     )
 
 
@@ -107,6 +109,7 @@ def _poll(
     only: tuple[str, ...] = (),
     sync: AsyncMock | None = None,
     state: _State | None = None,
+    pictures: dict[str, bytes] | None = None,
 ) -> tuple[Any, AsyncMock, AsyncMock]:
     """Poll once. Return what was found, the sync, and the bot."""
     sync = sync or AsyncMock(return_value=len(messages))
@@ -123,6 +126,7 @@ def _poll(
         messages=AsyncMock(return_value=messages),
         forget_ignored=AsyncMock(),
         known_chats=AsyncMock(return_value=[]),
+        picture_of=MagicMock(side_effect=lambda m: (pictures or {}).get(m.id)),
     ), patch("spanreed.apis.whatsapp_blocks.start_asking", new=MagicMock()), patch(
         "spanreed.apis.whatsapp_blocks.WhatsAppPlugin.get_config",
         new=AsyncMock(return_value=UserConfig(chats=list(wanted))),
@@ -133,7 +137,9 @@ def _poll(
         "spanreed.apis.whatsapp_blocks.time.time", return_value=float(T + 600)
     ):
         found = asyncio.run(
-            NewMessages().poll(ctx, ChatFilter(chats=list(only)), cursor)
+            NewMessages().poll(
+                ctx, ChatFilter(chats=list(only), pictures=pictures is not None), cursor
+            )
         )
     return found, sync, bot
 
@@ -388,7 +394,11 @@ PARTY = {
 
 
 def _calendar_events(
-    mock_bot: AsyncMock, found: list[dict[str, str]], choices: list[int]
+    mock_bot: AsyncMock,
+    found: list[dict[str, str]],
+    choices: list[int],
+    messages: list[ChatMessage] = FAMILY_CHAT,
+    pictures: dict[str, bytes] | None = None,
 ) -> tuple[AsyncMock, AsyncMock, dict[str, Any]]:
     """Run "WhatsApp → calendar events" by hand for the family chat.
 
@@ -430,9 +440,10 @@ def _calendar_events(
     with fake_storage(), patch.multiple(
         "spanreed.apis.whatsapp_blocks.WhatsApp",
         sync=AsyncMock(return_value=3),
-        messages=AsyncMock(return_value=FAMILY_CHAT),
+        messages=AsyncMock(return_value=messages),
         forget_ignored=AsyncMock(),
         known_chats=AsyncMock(return_value=[]),
+        picture_of=MagicMock(side_effect=lambda m: (pictures or {}).get(m.id)),
     ), patch("spanreed.apis.whatsapp_blocks.start_asking", new=MagicMock()), patch(
         "spanreed.apis.whatsapp_blocks.WhatsAppPlugin.get_config",
         new=AsyncMock(return_value=UserConfig(chats=["Family"])),
@@ -499,3 +510,92 @@ def test_the_recipe_asks_nothing_when_claude_finds_no_event(
     assert run["status"] == "finished"
     mock_bot.request_user_choice.assert_not_awaited()
     create.assert_not_awaited()
+
+
+# -- pictures ----------------------------------------------------------------------
+
+JPEG = b"\xff\xd8\xff an invitation"
+WITH_PICTURES = [
+    _message("m1", "Anyone free on Friday?", T - 7200),
+    _message("p0", "", T - 3600, picture="image/jpeg"),
+    _message("p1", "", T, picture="image/jpeg"),
+    _message("m2", "Who's coming?", T + 30),
+    _message("p2", "Party at 5", T + 60, sender="Noam", picture="image/png"),
+]
+
+
+def test_a_trigger_without_pictures_reads_the_words_only() -> None:
+    events, _ = chat_events(WITH_PICTURES, _cursor(T - 60), UTC, NOW)
+
+    (family,) = events
+    # A message that is only a picture is not there, and a caption is text.
+    assert [m.id for m in family.messages] == ["m2", "p2"]
+    assert family.text == (
+        "[2026-12-12 18:00] Dana Levi: Who's coming?\n"
+        "[2026-12-12 18:01] Noam: Party at 5"
+    )
+    assert family.pictures == []
+
+
+def test_a_trigger_with_pictures_gives_them_and_marks_their_messages() -> None:
+    kept = {"p0": JPEG + b"0", "p1": JPEG + b"1", "p2": b"\x89PNG party"}
+
+    events, _ = chat_events(
+        WITH_PICTURES, _cursor(T - 60), UTC, NOW, picture=lambda m: kept.get(m.id)
+    )
+
+    (family,) = events
+    assert [m.id for m in family.messages] == ["p1", "m2", "p2"]
+    assert family.text == (
+        "[2026-12-12 18:00] Dana Levi: (picture 1)\n"
+        "[2026-12-12 18:00] Dana Levi: Who's coming?\n"
+        "[2026-12-12 18:01] Noam: (picture 2) Party at 5"
+    )
+    assert [m.picture for m in family.messages] == [1, 0, 2]
+    assert [(f.name, f.type, f.data) for f in family.pictures] == [
+        ("picture 1.jpg", "image/jpeg", JPEG + b"1"),
+        ("picture 2.png", "image/png", b"\x89PNG party"),
+    ]
+    # An earlier picture is said to be there, and does not come along.
+    assert family.earlier == (
+        "[2026-12-12 16:00] Dana Levi: Anyone free on Friday?\n"
+        "[2026-12-12 17:00] Dana Levi: (picture)"
+    )
+
+
+def test_an_event_carries_a_few_pictures_at_most() -> None:
+    many = [_message(f"p{n:02}", "", T + n, picture="image/jpeg") for n in range(12)]
+
+    events, _ = chat_events(many, _cursor(T - 60), UTC, NOW, picture=lambda m: JPEG)
+
+    (family,) = events
+    assert len(family.pictures) == 10
+    assert family.text.splitlines()[9].endswith("(picture 10)")
+    assert family.text.splitlines()[10].endswith(": (picture)")
+
+
+def test_a_poll_with_pictures_gives_those_that_are_kept() -> None:
+    (found, _, _) = _poll(WITH_PICTURES, _cursor(T - 60), pictures={"p1": JPEG})
+
+    (family,) = found.events
+    assert [m.id for m in family.messages] == ["p1", "m2", "p2"]
+    # The picture of p2 is not kept: its caption is still there.
+    assert [f.data for f in family.pictures] == [JPEG]
+    assert family.text.splitlines()[2].endswith("Noam: (picture) Party at 5")
+
+
+@patch_user_interaction("spanreed.workflows.engine")
+def test_the_recipe_gives_claude_the_pictures_of_the_messages(
+    mock_bot: AsyncMock,
+) -> None:
+    invite = _message("p1", "", T + 120, picture="image/jpeg")
+
+    claude, _, run = _calendar_events(
+        mock_bot, [], [], messages=FAMILY_CHAT + [invite], pictures={"p1": JPEG}
+    )
+
+    assert run["status"] == "finished"
+    call = claude.ask.await_args_list[0]
+    assert "[2026-12-12 18:02] Dana Levi: (picture 1)" in call.args[0]
+    assert [(f.name, f.data) for f in call.kwargs["files"]] == [("picture 1.jpg", JPEG)]
+    assert "(picture 1)" in call.kwargs["instructions"]
