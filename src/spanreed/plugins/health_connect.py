@@ -114,6 +114,8 @@ def setup_instructions(token: str) -> str:
         "Custom header name: <code>Authorization</code>\n"
         "Custom header value: <code>Bearer</code>, a space, then this token:\n"
         f"<code>{html.escape(token)}</code>\n\n"
+        "Under Data Types, keep the steps resolution at <b>Daily</b>: it is "
+        "the Health Connect total, with each app's steps counted once.\n\n"
         "Then enable background sync (an interval of 30–60 minutes is fine) "
         "and press <b>Sync Now</b> once to verify."
     )

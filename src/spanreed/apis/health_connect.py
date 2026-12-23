@@ -87,6 +87,10 @@ HR_VIGOROUS_MINUTES = "hr-vigorous-minutes"
 HR_MODERATE_FROM = 0.64
 HR_VIGOROUS_FROM = 0.77
 
+# A steps record that covers more time than this is a day total, see
+# ``daily_step_total``. The bridge app's buckets are 15 minutes at most.
+DAY_TOTAL_MIN_SPAN = datetime.timedelta(hours=1)
+
 # Inbox poll timeout; the drain loop wakes up this often even when idle so a
 # cancellation is noticed promptly.
 INBOX_POLL_TIMEOUT_S = 60
@@ -295,12 +299,28 @@ def daily_vo2_max(records: Iterable[Any]) -> float | None:
     return None if latest is None else round(latest[1], 1)
 
 
-def daily_step_total(records: Iterable[StepsRecord]) -> int:
-    """Return the sum of the step counts in ``records``.
+def _span(record: StepsRecord) -> datetime.timedelta:
+    return record.end_time - record.start_time
 
-    The caller passes the records of one local date. Health Connect gives
-    one interval per source and period, so the sum is the day's total.
+
+def daily_step_total(records: Iterable[StepsRecord]) -> int:
+    """Return the steps of one local date from its stored records.
+
+    The caller passes the records of one local date. Most records are short
+    intervals or N-minute buckets, and their sum is the day's total.
+
+    A record that covers more than ``DAY_TOTAL_MIN_SPAN`` is a day total: the
+    bridge app's daily resolution sends one record per day, from midnight (or
+    the start of its read window) to the end of the day or to now. A day
+    total already holds the steps of every shorter record of the day, such as
+    minute buckets stored before the resolution was changed. So if the day has
+    one, return the count of the one that covers the most time, the latest
+    to end on a tie, and leave the other records out.
     """
+    records = list(records)
+    day_totals = [r for r in records if _span(r) > DAY_TOTAL_MIN_SPAN]
+    if day_totals:
+        return max(day_totals, key=lambda r: (_span(r), r.end_time)).count
     return sum(record.count for record in records)
 
 
