@@ -175,6 +175,50 @@ def test_daily_step_total_sums_counts() -> None:
     assert daily_step_total([]) == 0
 
 
+PLUS2 = datetime.timezone(datetime.timedelta(hours=2))
+
+
+def test_daily_step_total_prefers_a_day_total_over_buckets() -> None:
+    # Minute buckets stored before the app was switched to daily resolution,
+    # then the day total from midnight to now.
+    midnight = datetime.datetime(2026, 12, 23, 0, 0, tzinfo=PLUS2)
+    minute = datetime.timedelta(minutes=1)
+    buckets = [
+        StepsRecord(midnight + i * minute, midnight + (i + 1) * minute, 3)
+        for i in range(900)
+    ]
+    day_total = StepsRecord(
+        midnight, midnight + datetime.timedelta(hours=16, minutes=30), 4751
+    )
+    assert daily_step_total([*buckets, day_total]) == 4751
+
+
+def test_daily_step_total_takes_the_longest_day_total() -> None:
+    # A changed record can make the app send the oldest day of its read
+    # window again, from the window start rather than midnight.
+    midnight = datetime.datetime(2026, 12, 21, 0, 0, tzinfo=PLUS2)
+    next_midnight = midnight + datetime.timedelta(days=1)
+    full_day = StepsRecord(midnight, next_midnight, 9000)
+    partial = StepsRecord(midnight + datetime.timedelta(hours=16), next_midnight, 2500)
+    assert daily_step_total([partial, full_day]) == 9000
+    # The same span: the one that ends later wins.
+    earlier = StepsRecord(midnight, midnight + datetime.timedelta(hours=10), 6000)
+    later = StepsRecord(
+        midnight + datetime.timedelta(hours=1),
+        midnight + datetime.timedelta(hours=11),
+        6500,
+    )
+    assert daily_step_total([earlier, later]) == 6500
+
+
+def test_daily_step_total_sums_hour_buckets() -> None:
+    # Buckets of exactly an hour are not day totals.
+    t = datetime.datetime(2026, 5, 9, 8, 0, tzinfo=UTC)
+    hour = datetime.timedelta(hours=1)
+    records = [StepsRecord(t, t + hour, 500), StepsRecord(t + hour, t + 2 * hour, 700)]
+    assert daily_step_total(records) == 1200
+
+
 # --- HealthConnectStore ------------------------------------------------------
 
 
