@@ -88,6 +88,15 @@
   .status:last-child { margin-bottom: 0; }
   .status span { flex: 1; }
   .rows { display: flex; flex-direction: column; gap: 6px; }
+  /* The open question is repeated above its answer, so it stays in view
+     whatever messages come in after it. A long one scrolls in its box. */
+  .status.asking span { color: var(--accent); font-weight: 600; }
+  .question { margin-bottom: 8px; padding: 8px 12px; border-radius: 10px; background: var(--act-soft);
+              white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30vh; overflow-y: auto; }
+  .bubble.open-q { border-color: var(--accent); }
+  .bubble.flash { animation: flash 1.2s ease-out; }
+  @keyframes flash { from { box-shadow: 0 0 0 4px var(--act-soft); } }
+  @media (prefers-reduced-motion: reduce) { .bubble.flash { animation: none; } }
   .row { display: flex; gap: 6px; flex-wrap: wrap; }
   .row button { flex: 1 1 140px; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--line);
                 background: var(--bg); color: var(--fg); }
@@ -490,6 +499,8 @@ const HEADERS = { "X-Spanreed-Request": "1", "Content-Type": "application/json" 
 const $ = (id) => document.getElementById(id);
 let seq = 0, openPrompt = null, activeFlowId = null, commands = [];
 const bubbles = new Map();
+// The bubble of each question in the chat, by interaction id.
+const questionBubbles = new Map();
 
 function el(tag, cls, text) {
   const node = document.createElement(tag);
@@ -536,7 +547,7 @@ function apply(ev) {
       b.append(a);
       break;
     }
-    case "prompt": addBubble(ev.html); openPrompt = ev; break;
+    case "prompt": questionBubbles.set(ev.interaction_id, addBubble(ev.html)); openPrompt = ev; break;
     case "close-prompt": if (openPrompt && openPrompt.interaction_id === ev.interaction_id) openPrompt = null; break;
     case "answer": addBubble("", "mine").textContent = ev.text; break;
     case "flow-started": activeFlowId = ev.flow_id; addSys("▶ " + ev.title); break;
@@ -548,11 +559,24 @@ function apply(ev) {
   }
 }
 
+// Scroll the chat to a question's bubble and flash it.
+function showQuestion(interactionId) {
+  const b = questionBubbles.get(interactionId);
+  if (!b) return;
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  b.scrollIntoView({ block: "center", behavior: still ? "auto" : "smooth" });
+  b.classList.remove("flash"); void b.offsetWidth; b.classList.add("flash");
+}
+
 function renderDock() {
   const dock = $("dock");
   dock.replaceChildren();
+  for (const [id, b] of questionBubbles) b.classList.toggle("open-q", !!openPrompt && openPrompt.interaction_id === id);
   if (openPrompt) {
     const p = openPrompt;
+    const question = el("div", "question");
+    question.innerHTML = p.html;  // server-sanitized
+    dock.append(question);
     if (p.kind === "choice" && p.rows) {
       const rows = el("div", "rows");
       for (const row of p.rows) {
@@ -577,8 +601,14 @@ function renderDock() {
     }
   }
   if (openPrompt || activeFlowId) {
-    const status = el("div", "status");
+    const status = el("div", "status" + (openPrompt ? " asking" : ""));
     status.append(el("span", "", openPrompt ? "Waiting for your answer" : "Running…"));
+    if (openPrompt && questionBubbles.has(openPrompt.interaction_id)) {
+      const id = openPrompt.interaction_id;
+      const show = el("button", "link", "Show in chat");
+      show.onclick = () => showQuestion(id);
+      status.append(show);
+    }
     const cancel = el("button", "link", "Cancel");
     cancel.onclick = () => post("cancel", openPrompt ? { interaction_id: openPrompt.interaction_id } : {});
     status.append(cancel);
@@ -817,7 +847,7 @@ async function loadState() {
   $("who").textContent = s.user.name;
   account = { name: s.user.name, google: s.google };
   commands = s.commands; renderCommands();
-  $("log").replaceChildren(); bubbles.clear();
+  $("log").replaceChildren(); bubbles.clear(); questionBubbles.clear();
   openPrompt = null;
   const history = s.history || [];
   if (!s.events.length && !history.length) {
