@@ -230,7 +230,7 @@ def test_nothing_new_is_no_event_and_leaves_the_cursor_alone() -> None:
 def test_the_first_poll_looks_back_a_day() -> None:
     old = _message("m0", "Last week", T - 7 * 86400)
 
-    (found, sync, _) = _poll([old] + FAMILY_CHAT)
+    found, sync, _ = _poll([old] + FAMILY_CHAT)
 
     (family,) = found.events
     assert [m.text for m in family.messages] == [
@@ -249,21 +249,21 @@ def test_the_first_poll_looks_back_a_day() -> None:
 
 
 def test_a_cursor_that_cannot_be_read_is_taken_as_none() -> None:
-    (found, _, _) = _poll(FAMILY_CHAT, cursor="yesterday")
+    found, _, _ = _poll(FAMILY_CHAT, cursor="yesterday")
 
     assert [event.count for event in found.events] == [3]
 
 
 def test_a_workflow_can_run_for_some_of_the_chats_only() -> None:
-    (found, _, _) = _poll(FAMILY_CHAT + DANA_CHAT, only=("dana levi",))
+    found, _, _ = _poll(FAMILY_CHAT + DANA_CHAT, only=("dana levi",))
 
     assert [event.chat for event in found.events] == ["Dana Levi"]
 
 
 def test_a_chat_fires_again_when_it_has_more_messages() -> None:
     trigger = NewMessages()
-    (first, _, _) = _poll(FAMILY_CHAT[:2])
-    (second, _, _) = _poll(FAMILY_CHAT)
+    first, _, _ = _poll(FAMILY_CHAT[:2])
+    second, _, _ = _poll(FAMILY_CHAT)
 
     assert trigger.key(first.events[0]) == f"{FAMILY}:m2"
     assert trigger.key(second.events[0]) == f"{FAMILY}:m3"
@@ -298,7 +298,7 @@ def test_a_poll_leaves_out_what_the_workflow_ran_for() -> None:
     state = _State()
     state.kept["seen"] = json.dumps({f"{FAMILY}:m2": ""})
 
-    (found, _, _) = _poll(FAMILY_CHAT + DANA_CHAT, state=state)
+    found, _, _ = _poll(FAMILY_CHAT + DANA_CHAT, state=state)
 
     assert {event.chat: [m.id for m in event.messages] for event in found.events} == {
         "Family": ["m3"],
@@ -310,8 +310,8 @@ def test_a_device_that_was_unlinked_is_said_once_and_finds_nothing() -> None:
     state = _State()
     unlinked = AsyncMock(side_effect=NotPaired())
 
-    (found, _, bot) = _poll(FAMILY_CHAT, sync=unlinked, state=state)
-    (again, _, quiet) = _poll(FAMILY_CHAT, sync=unlinked, state=state)
+    found, _, bot = _poll(FAMILY_CHAT, sync=unlinked, state=state)
+    again, _, quiet = _poll(FAMILY_CHAT, sync=unlinked, state=state)
 
     assert (found.events, found.cursor) == ([], None)
     (said,) = [call.args[0] for call in bot.send_message.await_args_list]
@@ -319,7 +319,7 @@ def test_a_device_that_was_unlinked_is_said_once_and_finds_nothing() -> None:
     assert again.events == [] and quiet.send_message.await_count == 0
     # Linked again, and unlinked again later: that is said again.
     _poll(FAMILY_CHAT, state=state)
-    (_, _, bot) = _poll(FAMILY_CHAT, sync=unlinked, state=state)
+    _, _, bot = _poll(FAMILY_CHAT, sync=unlinked, state=state)
     assert bot.send_message.await_count == 1
 
 
@@ -575,7 +575,7 @@ def test_an_event_carries_a_few_pictures_at_most() -> None:
 
 
 def test_a_poll_with_pictures_gives_those_that_are_kept() -> None:
-    (found, _, _) = _poll(WITH_PICTURES, _cursor(T - 60), pictures={"p1": JPEG})
+    found, _, _ = _poll(WITH_PICTURES, _cursor(T - 60), pictures={"p1": JPEG})
 
     (family,) = found.events
     assert [m.id for m in family.messages] == ["p1", "m2", "p2"]

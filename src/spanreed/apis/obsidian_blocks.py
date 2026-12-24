@@ -28,7 +28,6 @@ from spanreed.workflows.values import in_words
 from spanreed.workflows.files import File, as_bytes, file_of
 from spanreed.config_form import HELP_KEY, described
 
-
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 

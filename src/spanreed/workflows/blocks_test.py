@@ -265,7 +265,7 @@ class _Days:
 
 
 def test_a_question_can_follow_any_of_several_answers() -> None:
-    (_, date) = manual_questions(_Days)
+    _, date = manual_questions(_Days)
     assert date.ask_if == {"days": ("Since", "On")}
     assert date.applies({"days": "Since"}) and date.applies({"days": "On"})
     assert not date.applies({"days": "Today"})

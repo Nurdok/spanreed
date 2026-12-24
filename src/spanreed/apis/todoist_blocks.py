@@ -13,7 +13,6 @@ from spanreed.config_form import HELP_KEY, described
 from spanreed.workflows.blocks import Action, Block, StepContext
 from spanreed.workflows.when import when
 
-
 _DAY = datetime.timedelta(days=1)
 
 

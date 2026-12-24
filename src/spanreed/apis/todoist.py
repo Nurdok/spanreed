@@ -14,7 +14,6 @@ from todoist_api_python.models import (
 
 from spanreed.user import User
 
-
 T = TypeVar("T")
 
 
