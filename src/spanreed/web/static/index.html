@@ -832,23 +832,68 @@ async function loadState() {
   renderDock(); scrollDown();
 }
 
+// The live feed. Each request waits on the server for up to 25 seconds for
+// something new (a long poll). A request that catches up after a pause asks
+// with wait=0 instead, so it answers at once.
+const POLL_LIMIT_MS = 40000;      // a long poll that takes longer is dead
+const CATCH_UP_LIMIT_MS = 10000;  // the same for a wait=0 request
+const CONN_NOTICE_DELAY_MS = 2000;
+const RETRY_MAX_MS = 5000;
+let pollAbort = null, pollWake = null, connTimer = null, retryMs = 0;
+
+// "Reconnecting…" shows only when catching up takes a while, never for the
+// moment a phone needs to bring its network back.
+function connTrouble() {
+  if (connTimer === null && $("conn").hidden) {
+    connTimer = setTimeout(() => { connTimer = null; $("conn").hidden = false; }, CONN_NOTICE_DELAY_MS);
+  }
+}
+function connOk() {
+  clearTimeout(connTimer); connTimer = null;
+  $("conn").hidden = true;
+}
+
 async function poll() {
+  let catchUp = false;
   for (;;) {
+    const ctl = new AbortController();
+    pollAbort = ctl;
+    if (catchUp) connTrouble();
+    const limit = setTimeout(() => ctl.abort(), catchUp ? CATCH_UP_LIMIT_MS : POLL_LIMIT_MS);
     try {
-      const res = await api("events?after=" + seq);
+      const res = await api("events?after=" + seq + (catchUp ? "&wait=0" : ""), { signal: ctl.signal });
       if (!res.ok) throw new Error("HTTP " + res.status);
       const data = await res.json();
-      $("conn").hidden = true;
+      connOk(); catchUp = false; retryMs = 0;
       if (data.reset) { await loadState(); continue; }
       for (const ev of data.events) apply(ev);
       seq = data.seq;
       if (data.events.length) { renderDock(); scrollDown(); }
     } catch (e) {
-      $("conn").hidden = false;
-      await new Promise((r) => setTimeout(r, 3000));
+      catchUp = true;
+      // Called off on purpose: the page came back, so catch up at once.
+      if (ctl.resumed) { retryMs = 0; continue; }
+      connTrouble();
+      retryMs = Math.min(retryMs ? retryMs * 2 : 500, RETRY_MAX_MS);
+      await new Promise((r) => { pollWake = r; setTimeout(r, retryMs); });
+      pollWake = null;
+    } finally {
+      clearTimeout(limit);
     }
   }
 }
+
+// A phone freezes a page in the background, and the request it left open is
+// usually dead by the time the page comes back. Drop it and catch up at once.
+function resumePoll() {
+  if (document.visibilityState !== "visible") return;
+  retryMs = 0;
+  if (pollAbort) { pollAbort.resumed = true; pollAbort.abort(); }
+  if (pollWake) pollWake();
+}
+document.addEventListener("visibilitychange", resumePoll);
+window.addEventListener("online", resumePoll);
+window.addEventListener("pageshow", (e) => { if (e.persisted) resumePoll(); });
 
 // --- Plugin settings: a form built from the schema the server sends. ---
 

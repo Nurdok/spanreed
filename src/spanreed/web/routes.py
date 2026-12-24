@@ -496,8 +496,16 @@ async def events() -> Any:
         after = int(request.args.get("after", "0"))
     except ValueError:
         return jsonify({"error": "bad cursor"}), 400
+    # A page coming back from the background asks with wait=0: it wants what
+    # it missed at once, so it can show that it is connected again.
+    try:
+        wait = float(request.args.get("wait", LONG_POLL_TIMEOUT_S))
+    except ValueError:
+        return jsonify({"error": "bad wait"}), 400
+    if not 0 <= wait <= LONG_POLL_TIMEOUT_S:
+        wait = LONG_POLL_TIMEOUT_S
     seq, new_events, reset = await get_web_surface().wait_for_events(
-        user.id, after, LONG_POLL_TIMEOUT_S
+        user.id, after, wait
     )
     return _no_store(jsonify({"seq": seq, "events": new_events, "reset": reset}))
 

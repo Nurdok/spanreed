@@ -153,13 +153,14 @@ class WebSurface(UserInteractionSurface):
 
         Returns ``(seq, events, reset)``. ``reset`` is True when the
         browser's cursor is ahead of the feed (server restarted) or older
-        than the retained window; the browser then reloads full state.
+        than the retained window; the browser then reloads full state. A
+        ``timeout`` of 0 answers at once, with whatever is new.
         """
         feed = self._feed(user_id)
         feed.last_seen = time.monotonic()
         if after > feed.seq or (feed.events and after < feed.events[0]["seq"] - 1):
             return feed.seq, [], True
-        if after == feed.seq:
+        if after == feed.seq and timeout > 0:
             event = feed.changed
             try:
                 await asyncio.wait_for(event.wait(), timeout)
