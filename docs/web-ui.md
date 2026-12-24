@@ -37,6 +37,13 @@ Workflows and from Settings.
   is in-process memory, like the engine's pending prompts, so it resets on
   restart; the page reloads its state when that happens. `notify()` is also
   kept in a small Redis inbox (`web-surface:{user_id}:inbox`).
+- **Coming back from the background.** A phone freezes a page it puts in
+  the background, and the long-poll it left open is usually dead when the
+  page comes back. On `visibilitychange`, `online` and `pageshow` the page
+  drops that request and asks `/app/api/events?after=…&wait=0`, which
+  answers at once with what it missed, then goes back to long-polling.
+  **Reconnecting…** shows only when catching up fails for more than two
+  seconds; retries start at half a second and back off to five.
 
 The routes are a Quart blueprint (`spanreed.web.routes`) registered on the
 existing Web UI plugin app on `127.0.0.1:5000`, which nginx already proxies

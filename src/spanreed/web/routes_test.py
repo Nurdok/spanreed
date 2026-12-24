@@ -174,6 +174,31 @@ def test_state_gives_the_chat_history_that_the_live_feed_lacks() -> None:
     asyncio.run(run())
 
 
+def test_events_with_wait_0_answer_at_once() -> None:
+    async def run() -> None:
+        async with _app() as (client, _, _):
+            await _login(client)
+            state = await (await client.get("/app/api/state")).get_json()
+            seq = state["seq"]
+
+            # Nothing new: a long poll would hold for 25 seconds, wait=0 doesn't.
+            async with asyncio.timeout(1):
+                response = await client.get(f"/app/api/events?after={seq}&wait=0")
+            body = await response.get_json()
+            assert body == {"seq": seq, "events": [], "reset": False}
+
+            routes.get_web_surface().record_answer(USER_ID, "i1", "hi", None)
+            async with asyncio.timeout(1):
+                response = await client.get(f"/app/api/events?after={seq}&wait=0")
+            body = await response.get_json()
+            assert [e["text"] for e in body["events"]] == ["hi"]
+
+            response = await client.get(f"/app/api/events?after={seq}&wait=soon")
+            assert response.status_code == 400
+
+    asyncio.run(run())
+
+
 def test_command_flow_runs_on_the_web_surface_only() -> None:
     answers: list[int | str] = []
 
