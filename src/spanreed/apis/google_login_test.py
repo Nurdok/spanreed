@@ -66,7 +66,7 @@ def test_the_login_that_google_sends_back_is_kept_for_its_user_once(
         user_id = asyncio.run(LOGIN.complete("the-code", "s3cret"))
 
     assert user_id == 4
-    (_, address, how) = google.asked[0]
+    _, address, how = google.asked[0]
     assert address == "https://oauth2.googleapis.com/token"
     assert how["data"]["code"] == "the-code"
     assert how["data"]["redirect_uri"] == "https://spanreed.ink/some-oauth"

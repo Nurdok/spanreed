@@ -1425,7 +1425,7 @@ def test_the_event_of_the_last_run_is_kept_whole(mock_bot: AsyncMock) -> None:
         engine = _engine(record)
         await engine.save(workflow)
         await drain(engine, workflow)
-        (run, *_) = await engine.store.recent_runs(workflow.id, 1)
+        run, *_ = await engine.store.recent_runs(workflow.id, 1)
         return await engine.test_events(workflow), run
 
     with fake_storage():

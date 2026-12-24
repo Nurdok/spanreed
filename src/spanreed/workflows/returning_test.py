@@ -172,7 +172,7 @@ def test_a_value_too_large_to_give_back_fails_the_step(_: AsyncMock) -> None:
         engine = _engine(record)
         await engine.save(workflow)
         await drain(engine, workflow)
-        (ran, *_) = await _runs(engine, workflow)
+        ran, *_ = await _runs(engine, workflow)
         await engine.stop()
         return ran
 
@@ -298,7 +298,7 @@ def test_a_step_fails_the_run_as_before_by_default(_: AsyncMock) -> None:
         engine = _engine(record)
         await engine.save(workflow)
         await drain(engine, workflow)
-        (ran, *_) = await _runs(engine, workflow)
+        ran, *_ = await _runs(engine, workflow)
         await engine.stop()
         return ran
 

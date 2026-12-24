@@ -155,7 +155,7 @@ def test_a_song_of_youtube_musics_comes_before_another_video() -> None:
         ),
     ]
     assert songs[0].label == "Queen – Bohemian Rhapsody"
-    (_, address, how) = google.asked[0]
+    _, address, how = google.asked[0]
     assert address == f"{API}/search"
     assert how["params"] == {
         "part": "snippet",

@@ -315,7 +315,7 @@ def test_an_event_of_whole_days_ends_the_day_after_its_last_at_google(
             )
         )
 
-    (_, url, how) = google.asked[0]
+    _, url, how = google.asked[0]
     assert url.endswith("/calendars/family%40group.calendar.google.com/events")
     assert how["json"]["start"] == {"date": "2026-12-18"}
     assert how["json"]["end"] == {"date": "2026-12-21"}

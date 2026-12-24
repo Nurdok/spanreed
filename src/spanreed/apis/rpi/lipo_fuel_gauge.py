@@ -3,7 +3,6 @@ import asyncio
 from spanreed.apis.rpi.i2c import I2cBus, I2cDevice
 import enum
 
-
 VCELL_REG = 0x02
 SOC_REG = 0x04
 MODE_REG = 0x06

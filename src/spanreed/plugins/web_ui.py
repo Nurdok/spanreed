@@ -38,8 +38,7 @@ class WebUiPlugin(Plugin[None]):
         async def get_logs() -> str:
             # Render an HTML page that reads logs from a websocket
             # and displays them.
-            return textwrap.dedent(
-                """\
+            return textwrap.dedent("""\
                 <!DOCTYPE html>
                 <html>
                 <head>
@@ -74,8 +73,7 @@ class WebUiPlugin(Plugin[None]):
                   </script>
                 </body>
                 </html>
-            """
-            )
+            """)
 
         @app.websocket("/logs-ws")
         async def logs_ws() -> None:
