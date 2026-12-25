@@ -1,6 +1,6 @@
-// Service worker of the Spanreed web app: shows push notifications and
-// opens the app when one is tapped. It caches nothing; the app needs the
-// server for everything it shows.
+// Service worker of the Spanreed web app: shows push notifications, and
+// opens the app and clears them all when one is tapped. It caches nothing;
+// the app needs the server for everything it shows.
 "use strict";
 
 const APP_URL = "/app/";
@@ -35,11 +35,21 @@ self.addEventListener("push", (event) => {
   })());
 });
 
+// Opening the app shows everything the notifications announced, so a tap on
+// any one of them clears them all instead of leaving the rest to pile up.
+async function closeAllNotifications() {
+  for (const shown of await self.registration.getNotifications()) shown.close();
+}
+
+async function openApp() {
+  const windows = await appWindows();
+  if (windows.length) return windows[0].focus();
+  return self.clients.openWindow(APP_URL);
+}
+
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  event.waitUntil((async () => {
-    const windows = await appWindows();
-    if (windows.length) return windows[0].focus();
-    return self.clients.openWindow(APP_URL);
-  })());
+  // The app is opened at once, alongside the clearing: a browser lets a
+  // notification tap open a window only for a short while after the tap.
+  event.waitUntil(Promise.all([openApp(), closeAllNotifications()]));
 });
