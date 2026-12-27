@@ -27,7 +27,7 @@ pygments = "^2.21.0"
 anthropic = "^2.14.0"
 neonize = "^0.12.4"
 protobuf = ">=7.36"
-pywebtop = "^0.0.2"
+pywebtop = { git = "https://github.com/Nurdok/pywebtop.git", rev = "b9f12c4ecc9ed98549b2b49730f2ec5ad8474f41" }
 
 [tool.poetry.group.test.dependencies]
 pytest = "*"
