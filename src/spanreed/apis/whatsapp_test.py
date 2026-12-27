@@ -40,6 +40,7 @@ from spanreed.test_utils import FakeRedis, mock_user_find_by_id
 PATH = pathlib.Path(tempfile.mkdtemp()) / "whatsapp" / "user-4.db"
 T = 1_800_000_000
 GROUPS = {FAMILY: "Family"}
+NOAM_CLASS = "120363000000000002@g.us"
 CONTACTS = {DANA: "Dana Levi"}
 
 
@@ -565,6 +566,75 @@ def test_a_reaction_that_whatsapp_refuses_or_a_device_that_is_unlinked_fails(
     asyncio.run(scenario())
 
 
+def test_a_message_goes_to_a_known_chat_by_name_and_what_arrives_is_kept(
+    redis: FakeRedis,
+) -> None:
+    first = FakeClient(groups={FAMILY: "Family", NOAM_CLASS: "כיתה א׳3"})
+    second = FakeClient(
+        groups={FAMILY: "Family", NOAM_CLASS: "כיתה א׳3"},
+        arrives=(message("m2", FAMILY, "And this", sender=DANA, at=T + 60),),
+    )
+    # The class group is not one that the user reads.
+    config = UserConfig(chats=["Family"])
+
+    async def scenario() -> tuple[Any, str, list[str]]:
+        with _with(first):
+            await _whatsapp().sync(config)
+        with _with(second):
+            chat, message_id = await _whatsapp().send(
+                config, "  כיתה  א׳3 ", "חשבון: עמוד 12"
+            )
+        return chat, message_id, [m.id for m in await _whatsapp().messages()]
+
+    chat, message_id, kept = asyncio.run(scenario())
+
+    assert second.sent == [(NOAM_CLASS, "חשבון: עמוד 12")]
+    assert (chat.name, message_id) == ("כיתה א׳3", "sent-1")
+    assert second.stopped.is_set()
+    assert kept == ["m2"]
+
+
+def test_a_message_needs_text_and_one_known_chat_of_its_name(
+    redis: FakeRedis,
+) -> None:
+    client = FakeClient(groups={FAMILY: "Family", NOAM_CLASS: "family"})
+    config = UserConfig(chats=["Family"])
+
+    async def scenario() -> None:
+        with _with(client):
+            await _whatsapp().sync(config)
+            connections = client.connections
+            with pytest.raises(WhatsAppError, match="nothing to send"):
+                await _whatsapp().send(config, "Family", "  ")
+            with pytest.raises(WhatsAppError, match="No chat named “Work”"):
+                await _whatsapp().send(config, "Work", "Hi")
+            with pytest.raises(WhatsAppError, match="More than one chat"):
+                await _whatsapp().send(config, "Family", "Hi")
+            assert client.connections == connections
+
+    asyncio.run(scenario())
+    assert client.sent == []
+
+
+def test_a_message_that_whatsapp_refuses_or_a_device_that_is_unlinked_fails(
+    redis: FakeRedis,
+) -> None:
+    linked = FakeClient(groups=GROUPS)
+    config = UserConfig(chats=["Family"])
+
+    async def scenario() -> None:
+        with _with(linked):
+            await _whatsapp().sync(config)
+            linked.takes_reactions = False
+            with pytest.raises(WhatsAppError, match="did not take the message"):
+                await _whatsapp().send(config, "Family", "Hi")
+        assert linked.stopped.is_set()
+        with _with(FakeClient(linked=False)), pytest.raises(NotPaired):
+            await _whatsapp().send(config, "Family", "Hi")
+
+    asyncio.run(scenario())
+
+
 def test_a_group_without_a_name_keeps_the_one_it_had_or_is_not_asked_about(
     redis: FakeRedis,
 ) -> None:
@@ -667,6 +737,7 @@ def test_the_plugin_publishes_the_blocks() -> None:
         "whatsapp.new-messages",
         "whatsapp.list-chats",
         "whatsapp.react",
+        "whatsapp.send-message",
     ]
 
 

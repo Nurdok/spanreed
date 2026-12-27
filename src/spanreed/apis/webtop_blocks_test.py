@@ -12,11 +12,13 @@ from spanreed.apis.webtop_blocks import (
     STARTED,
     GetHomework,
     HomeworkInput,
+    HomeworkPoll,
     InboxPoll,
+    NewHomework,
     NewMessage,
     webtop_blocks,
 )
-from spanreed.apis.webtop_test_data import INBOX_ANSWER, FakeClient
+from spanreed.apis.webtop_test_data import HOMEWORK_ANSWER, INBOX_ANSWER, FakeClient
 from spanreed.test_utils import mock_user_find_by_id
 from spanreed.workflows.blocks import (
     BlockRegistry,
@@ -81,6 +83,7 @@ def test_the_webtop_blocks_are_well_formed() -> None:
     assert [block.id for block in registry.all()] == [
         "webtop.new-message",
         "webtop.get-homework",
+        "webtop.new-homework",
     ]
 
 
@@ -250,3 +253,106 @@ def test_homework_with_no_child_named_asks_which_one(client: FakeClient) -> None
     with pytest.raises(ValueError, match="Say which child"):
         asyncio.run(GetHomework().run(_step(), HomeworkInput()))
     assert client.closed
+
+
+# -- new homework ---------------------------------------------------------------------
+
+
+def _homework(*items: dict[str, Any]) -> dict[str, Any]:
+    return {"status": True, "data": list(items)}
+
+
+GIVEN = {
+    "homeworkId": 77,
+    "subjectName": "מדעים",
+    "homeWork": "להביא עלה",
+    "homeworkDate": "2026-12-30T00:00:00",
+}
+
+
+def test_the_first_look_at_the_homework_runs_for_none_of_it(
+    client: FakeClient,
+) -> None:
+    ctx = _context()
+
+    async def look() -> list[Any]:
+        found = await NewHomework().poll(ctx, HomeworkPoll(student="שגב"), None)
+        return found.events
+
+    assert asyncio.run(look()) == []
+    state = ctx.state.values  # type: ignore[attr-defined]
+    assert state["cursor"] == STARTED
+    # Homework with no id goes by what it is.
+    assert set(json.loads(state["seen"])) == {
+        "חשבון|2026-12-28T00:00:00|עמוד 12 תרגילים 1-4",
+        "עברית|29/12/2026|לקרוא את הסיפור",
+        "אנגלית|soon|שיר",
+    }
+
+
+def test_homework_that_is_given_later_runs_once_for_the_child(
+    client: FakeClient,
+) -> None:
+    ctx = _context()
+
+    async def sleep(_: float) -> None:
+        # Between the first poll and the second, homework is given.
+        client.homework_answer = _homework(GIVEN, *HOMEWORK_ANSWER["data"])
+
+    async def first_run() -> Any:
+        events = NewHomework().events(ctx, HomeworkPoll(student="שגב"))
+        with patch("spanreed.workflows.blocks._sleep", new=sleep):
+            event = await events.__anext__()
+        await events.aclose()
+        return event
+
+    event = asyncio.run(first_run())
+    assert (event.student, event.subject, event.text) == (
+        "שגב רחום",
+        "מדעים",
+        "להביא עלה",
+    )
+    assert (event.id, event.day, event.line) == (
+        "77",
+        "2026-12-30",
+        "מדעים: להביא עלה (2026-12-30)",
+    )
+    assert client.switched_to[-1] == "enc-segev"
+
+
+def test_the_homework_of_a_poll_comes_by_day(client: FakeClient) -> None:
+    client.homework_answer = _homework(GIVEN, *HOMEWORK_ANSWER["data"])
+
+    async def look() -> list[str]:
+        found = await NewHomework().poll(
+            _context(), HomeworkPoll(student="שגב"), STARTED
+        )
+        return [e.subject for e in found.events]
+
+    # The one whose day can't be read comes last.
+    assert asyncio.run(look()) == ["חשבון", "עברית", "מדעים", "אנגלית"]
+
+
+def test_checking_homework_by_hand_runs_for_what_is_new(client: FakeClient) -> None:
+    client.homework_answer = _homework(GIVEN)
+    ctx = _context(cursor=STARTED, seen=json.dumps({}))
+
+    async def check() -> list[str]:
+        params = HomeworkPoll(student="שגב")
+        found = await NewHomework().manual_events(ctx, params, NoQuestion())
+        return [e.id for e in found]
+
+    assert asyncio.run(check()) == ["77"]
+
+    with pytest.raises(ManualError, match="No new homework"):
+        asyncio.run(
+            NewHomework().manual_events(
+                _context(cursor=STARTED, seen=json.dumps({"77": ""})),
+                HomeworkPoll(student="שגב"),
+                NoQuestion(),
+            )
+        )
+
+
+def test_the_homework_is_looked_at_every_15_minutes_unless_said_otherwise() -> None:
+    assert HomeworkPoll().interval == datetime.timedelta(minutes=15)

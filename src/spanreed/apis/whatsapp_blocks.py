@@ -6,7 +6,8 @@ fires once for each chat that has new messages, with all of them: what a
 chat says is spread over messages, so a step that reads it wants them
 together. A workflow can have the pictures of the new messages too, to
 give Claude, which reads them. An action lists the chats that the device
-has seen, to choose from, and another reacts to a message.
+has seen, to choose from, another reacts to a message, and another sends
+a text message to a chat.
 """
 
 from __future__ import annotations
@@ -424,6 +425,46 @@ class React(Action[ReactInput, ReactOutput]):
         return ReactOutput(chat=message.chat, sender=message.sender, text=message.text)
 
 
+@dataclass
+class SendInput:
+    """Where to send, and what."""
+
+    chat: str = field(
+        metadata={
+            HELP_KEY: "The name of the group or of the person, as WhatsApp "
+            "shows it, or the person's phone number. “List chats” gives the names"
+        }
+    )
+    text: str = field(metadata={HELP_KEY: "The message"})
+
+
+@dataclass
+class SendOutput:
+    """The message that was sent."""
+
+    chat: str = described("The name of the group or of the person")
+    message_id: str = described("The id that WhatsApp gave the message")
+
+
+class SendMessage(Action[SendInput, SendOutput]):
+    """Send a text message to a group or a person, as yourself.
+
+    The others in the chat see it as yours. The chat can be any that
+    WhatsApp has shown the device, read or not. The device connects for it.
+    """
+
+    id = "whatsapp.send-message"
+    title = "Send a message"
+
+    async def run(self, ctx: StepContext, inputs: SendInput) -> SendOutput:
+        """Send the message."""
+        config = await WhatsAppPlugin.get_config(ctx.user)
+        chat, message_id = await WhatsApp(ctx.user).send(
+            config, inputs.chat, inputs.text
+        )
+        return SendOutput(chat=chat.name, message_id=message_id)
+
+
 def whatsapp_blocks() -> list[Block]:
     """Return the blocks that the WhatsApp plugin publishes."""
-    return [NewMessages(), ListChats(), React()]
+    return [NewMessages(), ListChats(), React(), SendMessage()]

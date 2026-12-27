@@ -1,7 +1,8 @@
 """The Webtop blocks for workflows.
 
 A trigger runs a workflow for each new message in the parent's Webtop
-inbox, and an action gets a child's homework. Messages and homework each
+inbox, another for each piece of homework that a child is given, and an
+action gets a child's homework. Messages and homework each
 keep, as ``raw``, everything Webtop gave for them, since what it gives is
 not documented.
 """
@@ -10,7 +11,7 @@ from __future__ import annotations
 
 import datetime
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal, TypeVar
 
 import dateutil.tz
 
@@ -28,10 +29,16 @@ from spanreed.workflows.blocks import (
     TriggerContext,
 )
 
-# The cursor of a trigger that has looked at the inbox once. The first
-# look only takes note of the messages that are there already.
+EventT = TypeVar("EventT")
+
+# The cursor of a trigger that has looked at Webtop once. The first
+# look only takes note of what is there already.
 STARTED = "started"
 
+_STUDENT_HELP = (
+    "The child's name, or part of it, as Webtop lists it: Segev. Leave it "
+    "empty if the login has one child"
+)
 _RAW_HELP = (
     "Everything Webtop gave for it, as JSON. Webtop's answers are not "
     "documented, so what the other outputs miss may be here"
@@ -108,13 +115,7 @@ class NewMessage(PollTrigger[InboxPoll, MessageEvent]):
         async with webtop:
             messages = await webtop.messages()
         events = [message_event(m) for m in _oldest_first(messages)]
-        if cursor is None:
-            # The first look: what is there already is not new.
-            await PollTrigger.start_from(
-                ctx.state, cursor=STARTED, keys=[self.key(e) for e in events]
-            )
-            return Poll(events=[], cursor=STARTED)
-        return Poll(events=events, cursor=STARTED)
+        return await _after_first_look(self, ctx, cursor, events)
 
     def key(self, event: MessageEvent) -> str:
         """Return the id of the message."""
@@ -128,6 +129,25 @@ class NewMessage(PollTrigger[InboxPoll, MessageEvent]):
         if not found:
             raise ManualError("No new Webtop message.")
         return found
+
+
+async def _after_first_look(
+    trigger: PollTrigger[Any, EventT],
+    ctx: TriggerContext,
+    cursor: str | None,
+    events: list[EventT],
+) -> Poll[EventT]:
+    """Return what a poll found, but nothing of the first poll.
+
+    What is there at the first look is not new: it is only taken note of,
+    so that it never runs the workflow.
+    """
+    if cursor is None:
+        await PollTrigger.start_from(
+            ctx.state, cursor=STARTED, keys=[trigger.key(e) for e in events]
+        )
+        return Poll(events=[], cursor=STARTED)
+    return Poll(events=events, cursor=STARTED)
 
 
 def _oldest_first(messages: list[Message]) -> list[Message]:
@@ -152,13 +172,7 @@ DayChoice = Literal["any day", "today", "tomorrow"]
 class HomeworkInput:
     """Whose homework, and for when."""
 
-    student: str = field(
-        default="",
-        metadata={
-            HELP_KEY: "The child's name, or part of it, as Webtop lists it: "
-            "Segev. Leave it empty if the login has one child"
-        },
-    )
+    student: str = field(default="", metadata={HELP_KEY: _STUDENT_HELP})
     day: DayChoice = field(
         default="any day",
         metadata={
@@ -237,6 +251,103 @@ class GetHomework(Action[HomeworkInput, HomeworkOutput]):
         )
 
 
+# -- new homework ---------------------------------------------------------------------
+
+
+@dataclass
+class HomeworkPoll(Repeat):
+    """Whose homework, and how often to look."""
+
+    student: str = field(default="", metadata={HELP_KEY: _STUDENT_HELP})
+    every: int = 15
+    unit: Literal["minutes", "hours", "days"] = "minutes"
+
+
+@dataclass
+class HomeworkEvent:
+    """A piece of homework that was just given."""
+
+    student: str = described("The child, as Webtop names them")
+    subject: str = described("The subject: מתמטיקה")
+    text: str = described("What to do")
+    date: str = described("Its date, as Webtop gives it")
+    day: str | None = described(
+        "Its date, as 2026-12-28. Nothing if Webtop's date can't be read",
+    )
+    teacher: str = described("The teacher. Empty if Webtop gives none")
+    line: str = described("It in a line, to send: מתמטיקה: עמוד 12 (2026-12-28)")
+    id: str = described(
+        "The id that Webtop gives it, or, if it gives none, its subject, "
+        "date and text",
+    )
+    raw: str = described(_RAW_HELP)
+
+
+def homework_event(student: str, homework: Homework) -> HomeworkEvent:
+    """Return a piece of homework as the event of the trigger."""
+    item = homework_item(homework)
+    return HomeworkEvent(
+        student=student,
+        subject=item.subject,
+        text=item.text,
+        date=item.date,
+        day=item.day,
+        teacher=item.teacher,
+        line=item.line,
+        id=homework.id,
+        raw=item.raw,
+    )
+
+
+class NewHomework(PollTrigger[HomeworkPoll, HomeworkEvent]):
+    """Run for each piece of homework that a child is given in Webtop.
+
+    The first look takes note of the homework that is there, and runs for
+    none of it. After that, each piece that is given runs the workflow
+    once. Homework that the teacher changes is new again.
+    """
+
+    id = "webtop.new-homework"
+    title = "New homework"
+    Manual = NoQuestion
+    # Homework of a whole year: one that is forgotten while Webtop still
+    # lists it would run again.
+    remembers = 5000
+
+    async def poll(
+        self, ctx: TriggerContext, params: HomeworkPoll, cursor: str | None
+    ) -> Poll[HomeworkEvent]:
+        """Return the child's homework, oldest first."""
+        webtop = await Webtop.for_user(ctx.user)
+        async with webtop:
+            student = pick_student(await webtop.students(), params.student)
+            homework = await webtop.homework(student)
+        events = [homework_event(student.name, h) for h in _by_day(homework)]
+        return await _after_first_look(self, ctx, cursor, events)
+
+    def key(self, event: HomeworkEvent) -> str:
+        """Return the id of the homework."""
+        return event.id
+
+    async def manual_events(
+        self, ctx: TriggerContext, params: HomeworkPoll, answer: NoQuestion
+    ) -> list[HomeworkEvent]:
+        """Look at the homework now, and return what is new."""
+        found = await self.new_events(ctx, params)
+        if not found:
+            raise ManualError("No new homework in Webtop.")
+        return found
+
+
+def _by_day(homework: list[Homework]) -> list[Homework]:
+    """Return the homework by its day, keeping Webtop's order otherwise.
+
+    Homework whose day can't be read stays where Webtop put it, after the
+    homework whose day can.
+    """
+    return sorted(homework, key=lambda h: (h.day is None, h.day or ""))
+
+
 def webtop_blocks() -> list[Block]:
     """Return the blocks that the Webtop plugin publishes."""
-    return [NewMessage(), GetHomework()]
+    return [NewMessage(), GetHomework(), NewHomework()]

@@ -7,6 +7,7 @@ against the shapes that WhatsApp's messages have.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any, Callable
 
 from neonize.proto.Neonize_pb2 import JID, ContactInfo, Device, GroupInfo
@@ -158,6 +159,8 @@ class FakeClient:
         # The reactions that were sent: chat, sender, message id, emoji.
         self.reactions: list[tuple[str, str, str, str]] = []
         self.takes_reactions = True
+        # The text messages that were sent: chat, text.
+        self.sent: list[tuple[str, str]] = []
         # What a picture downloads as, by the id of its message. A picture
         # that is not here fails to download.
         self.downloads: dict[str, bytes] = {}
@@ -245,11 +248,15 @@ class FakeClient:
             reaction,
         )
 
-    async def send_message(self, to: JID, message: Any) -> None:
+    async def send_message(self, to: JID, message: Any) -> Any:
         if not self.takes_reactions:
             raise RuntimeError("not-authorized")
+        if isinstance(message, str):
+            self.sent.append((f"{to.User}@{to.Server}", message))
+            return SimpleNamespace(ID=f"sent-{len(self.sent)}")
         assert message[0] == f"{to.User}@{to.Server}"
         self.reactions.append(message)
+        return None
 
     async def download_any(self, message: Any) -> bytes:
         message_id = str(message.imageMessage.directPath).lstrip("/")

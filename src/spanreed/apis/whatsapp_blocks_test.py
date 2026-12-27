@@ -19,6 +19,8 @@ from spanreed.apis.whatsapp_blocks import (
     NewMessages,
     React,
     ReactInput,
+    SendInput,
+    SendMessage,
     chat_events,
     whatsapp_blocks,
 )
@@ -152,6 +154,7 @@ def test_the_blocks_are_well_formed() -> None:
         "whatsapp.new-messages",
         "whatsapp.list-chats",
         "whatsapp.react",
+        "whatsapp.send-message",
     ]
     assert (ChatFilter().every, ChatFilter().unit) == (4, "hours")
 
@@ -373,6 +376,28 @@ def test_reacting_puts_the_emoji_on_the_message_as_the_user() -> None:
         "Dana Levi",
         "Dinner on Friday at 8?",
     )
+
+
+def test_sending_a_message_sends_it_as_the_user() -> None:
+    ctx = StepContext(
+        user=mock_user_find_by_id(4),
+        workflow_id="wf_1",
+        run=RunInfo(id="run_1", manual=True),
+    )
+    config = UserConfig(chats=["Family"])
+    send = AsyncMock(return_value=(Chat("g@g.us", "כיתה א׳3", True), "sent-1"))
+
+    with patch("spanreed.apis.whatsapp_blocks.WhatsApp.send", new=send), patch(
+        "spanreed.apis.whatsapp_blocks.WhatsAppPlugin.get_config",
+        new=AsyncMock(return_value=config),
+    ):
+        output = asyncio.run(
+            SendMessage().run(ctx, SendInput(chat="כיתה א", text="חשבון"))
+        )
+
+    assert send.await_args is not None
+    assert send.await_args.args == (config, "כיתה א", "חשבון")
+    assert (output.chat, output.message_id) == ("כיתה א׳3", "sent-1")
 
 
 # -- the recipe ------------------------------------------------------------------
