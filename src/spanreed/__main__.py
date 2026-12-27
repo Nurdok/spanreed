@@ -29,6 +29,7 @@ from spanreed.apis.youtube_music import YouTubeMusicPlugin
 from spanreed.apis.ims import IsraelWeatherPlugin
 from spanreed.apis.claude import ClaudePlugin
 from spanreed.apis.whatsapp import WhatsAppPlugin
+from spanreed.apis.webtop import WebtopPlugin
 
 
 def setup_logger() -> None:
@@ -72,6 +73,7 @@ def load_plugins() -> List[Plugin]:
         AudiblePlugin(),
         ClaudePlugin(),
         WhatsAppPlugin(),
+        WebtopPlugin(),
     ]
 
     return core_plugins + optional_plugins

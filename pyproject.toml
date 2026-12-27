@@ -27,6 +27,7 @@ pygments = "^2.21.0"
 anthropic = "^2.14.0"
 neonize = "^0.12.4"
 protobuf = ">=7.36"
+pywebtop = "^0.0.2"
 
 [tool.poetry.group.test.dependencies]
 pytest = "*"

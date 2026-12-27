@@ -2600,6 +2600,21 @@ requests = ">=2.21.0"
 dev = ["bandit", "black", "isort", "mock", "pytest"]
 
 [[package]]
+name = "pywebtop"
+version = "0.0.2"
+description = "Unofficial async Python API wrapper for Webtop (SmartSchool)"
+optional = false
+python-versions = ">=3.8"
+groups = ["main"]
+files = [
+    {file = "pywebtop-0.0.2-py3-none-any.whl", hash = "sha256:2f3321b69b8abe64ee822118cce0380f965a3847ca2fe4de4b5fa38cdb04c1a4"},
+    {file = "pywebtop-0.0.2.tar.gz", hash = "sha256:365cf235e733a30f85899d27051fb9c0e8eaf5381290faaafa499a73b45f9ce4"},
+]
+
+[package.dependencies]
+httpx = ">=0.25,<1.0"
+
+[[package]]
 name = "pyyaml"
 version = "6.0.2"
 description = "YAML parser and emitter for Python"
@@ -3230,4 +3245,4 @@ propcache = ">=0.2.0"
 [metadata]
 lock-version = "2.1"
 python-versions = "^3.12"
-content-hash = "6de028995aafbe5f365bfd4c8204bb766d308d43b9e62dec0f9c5f0bac1e6f22"
+content-hash = "10579271f325eba8d8fcc1fc763767196c86c1515137dd8179310d73156ec663"
