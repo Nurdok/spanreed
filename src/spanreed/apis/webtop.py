@@ -252,6 +252,8 @@ class Student:
 class Homework:
     """A piece of homework."""
 
+    # The id that Webtop gives it, or, without one, what it is.
+    id: str
     subject: str
     text: str
     date: str
@@ -272,24 +274,29 @@ class Homework:
             "toDate",
             "createDate",
         )
+        subject = text_of(
+            field_of(item, "subjectName", "subject", "lessonName", "lesson", "title")
+        )
+        text = text_of(
+            field_of(
+                item,
+                "homeWork",
+                "homework",
+                "homeworkText",
+                "description",
+                "content",
+                "text",
+                "remark",
+            )
+        )
+        homework_id = field_of(item, "homeworkId", "homeWorkId", "id", "ID")
+        if homework_id is None:
+            # Homework with no id is told apart by what it is.
+            homework_id = f"{subject}|{date}|{text}"
         return cls(
-            subject=text_of(
-                field_of(
-                    item, "subjectName", "subject", "lessonName", "lesson", "title"
-                )
-            ),
-            text=text_of(
-                field_of(
-                    item,
-                    "homeWork",
-                    "homework",
-                    "homeworkText",
-                    "description",
-                    "content",
-                    "text",
-                    "remark",
-                )
-            ),
+            id=str(homework_id),
+            subject=subject,
+            text=text,
             date="" if date is None else str(date),
             day=day_of(date),
             teacher=text_of(field_of(item, "teacherName", "teacher")),

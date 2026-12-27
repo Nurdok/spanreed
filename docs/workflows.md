@@ -317,6 +317,10 @@ A step cannot have an id that templates read as something else: `if`, `not`,
 | `whatsapp.new-messages` New messages in a chat | trigger | WhatsApp |
 | `whatsapp.list-chats` List chats | action | WhatsApp |
 | `whatsapp.react` React to a message | action | WhatsApp |
+| `whatsapp.send-message` Send a message | action | WhatsApp |
+| `webtop.new-message` New Webtop message | trigger | Webtop |
+| `webtop.new-homework` New homework | trigger | Webtop |
+| `webtop.get-homework` Get homework | action | Webtop |
 | `timekiller.journal` Journaling prompt | ask | Timekiller |
 | `timekiller.reading-check-in` Reading check-in | ask | Timekiller |
 | `timekiller.process-scan` Process a scan | ask | Timekiller |
@@ -1228,14 +1232,21 @@ something should be one that adds it once, as "Create event" does.
 the device has seen, without connecting.
 
 `whatsapp.react` puts an emoji on a message as a reaction, ✅ unless told
-otherwise. It is the one thing that Spanreed sends on WhatsApp, and the
-others in the chat see it as yours. **Message** is the id of the message:
+otherwise. The others in the chat see it as yours. **Message** is the id of the message:
 each of the trigger's `messages` has an `id`, and `text_with_ids` is the
 new messages as text with the id before each, for a step such as Ask
 Claude that has to say which message it means. The message must be one
 that is kept: of a chat that the plugin reads, from the last 14 days. An
 empty emoji takes the reaction off. The device connects for each reaction,
 and keeps what it missed, as a poll does.
+
+`whatsapp.send-message` sends a text message, as yours, to a group or a
+person. **Chat** is its name as WhatsApp shows it (what `whatsapp.list-chats`
+gives), or a person's phone number. It can be any chat that the device has
+seen, read or not. A name that no chat has, or that more than one has, fails
+the step, and so does an empty message. The device connects for it, and
+keeps what it missed, as a poll does. A reaction and a message are the only
+things that Spanreed sends on WhatsApp, and only when a step asks.
 
 The recipe **WhatsApp → calendar events** puts these together: for each
 chat with new messages, Ask Claude finds the events that the chat settles
@@ -1310,6 +1321,43 @@ What to know about the service:
   (`https://ims.gov.il/en/city_portal/11`). It is not a documented API, and
   may change without notice. The code that knows its shape is
   `spanreed/apis/ims.py`.
+
+### Webtop
+
+The Webtop plugin reads Webtop (SmartSchool), the portal of many schools in
+Israel, with a parent's login. Webtop has no public API: the plugin talks to
+`webtopserver.smartschool.co.il` the way its website does, through the
+unofficial library `pywebtop`. Register it from "Manage plugins", then enter
+the user name and the password in Settings → Webtop: the password is not
+asked for in chat.
+
+- `webtop.new-message` looks at the first page of the inbox every 15 minutes
+  (unless changed) and runs once for each new message: its subject, sender,
+  date, day and the start of it as the inbox shows it.
+- `webtop.new-homework` looks at a child's homework every 15 minutes (unless
+  changed) and runs once for each piece that is given: its subject, what to
+  do, its date and day, and `line`, all of it in a line to send. **Student**
+  is the child's name, or part of it, as Webtop lists it, and can be empty
+  for a login with one child. Homework that the teacher changes is new
+  again.
+- `webtop.get-homework` gives a child's homework now, all of it, or only of
+  **today** or **tomorrow**, with `summary`, a line for each.
+
+Both triggers take note of what is already there at their first look, and
+run for none of it: turning a workflow on does not send the whole term.
+
+What to know about Webtop:
+
+- **Its answers are not documented.** A field is looked for under the names
+  it is likely to have, and every message and piece of homework keeps all
+  that Webtop gave for it as `raw` (JSON). If a field comes out empty, `raw`
+  says what to read. The code that knows the shape is
+  `spanreed/apis/webtop.py`.
+- **A login linked to several children** switches to each child to read
+  their homework, as the website does.
+- **A date is read** from ISO text, from `27/12/2026` and from .NET's
+  `/Date(…)/`, as a day in Israel. One that can't be read leaves `day` empty,
+  and homework of **today** or **tomorrow** keeps it rather than drop it.
 
 ### Writing a block
 

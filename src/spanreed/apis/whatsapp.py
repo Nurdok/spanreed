@@ -15,8 +15,9 @@ connects, takes what is waiting, and disconnects.
 **Only the chats that the user chose are kept.** A message of any other
 chat is dropped as it arrives, before anything is stored.
 
-The one thing the device sends is a reaction to a kept message, when a
-workflow asks for it: ``react``. It goes out as the user's own.
+The device sends only what a workflow asks for, and it goes out as the
+user's own: a reaction to a kept message (``react``), and a text message to
+a chat that a connection has seen (``send``).
 
 A picture of a kept message is downloaded while the device is connected,
 and kept as long as its message. A picture that is meant to be seen once
@@ -747,6 +748,18 @@ class Session:
         except Exception as e:
             raise WhatsAppError(f"WhatsApp did not take the reaction: {e}") from e
 
+    async def send_text(self, chat_id: str, text: str) -> str:
+        """Send a text message to a chat, and return the id WhatsApp gave it."""
+        from neonize.utils.jid import build_jid
+
+        try:
+            chat = build_jid(*chat_id.split("@", 1))
+            _logger.info("Sending a message to %s.", chat_id)
+            sent = await self._client.send_message(chat, text)
+        except Exception as e:
+            raise WhatsAppError(f"WhatsApp did not take the message: {e}") from e
+        return str(getattr(sent, "ID", "") or "")
+
     async def _sender_for_reaction(self, message: ChatMessage) -> Any:
         """Return who sent a message, as a reaction to it has to name them.
 
@@ -860,6 +873,41 @@ class WhatsApp:
                 await session.drain()
                 await self.keep_from(session, config)
         return message
+
+    async def send(self, config: "UserConfig", to: str, text: str) -> tuple[Chat, str]:
+        """Send a text message to a chat, as the user.
+
+        ``to`` is the name of a group or of a person, as WhatsApp shows it,
+        or the phone number of a person: any chat that a connection has
+        seen, read or not. Return the chat and the id of the message.
+        Connect for it, and keep what the device missed meanwhile, as
+        ``sync`` does. Raise ``WhatsAppError`` if there is nothing to send,
+        or if no chat, or more than one, goes by ``to``, and ``NotPaired``
+        if WhatsApp no longer knows the device.
+        """
+        if not text.strip():
+            raise WhatsAppError("There is nothing to send: the message is empty.")
+        fits = [chat for chat in await self.known_chats() if chat.is_one_of([to])]
+        if not fits:
+            raise WhatsAppError(
+                f"No chat named “{to.strip()}” is known. “List chats” gives "
+                "the names of the chats, as WhatsApp shows them."
+            )
+        if len(fits) > 1:
+            raise WhatsAppError(
+                f"More than one chat is named “{to.strip()}”. Rename one of "
+                "them in WhatsApp, or write a person by their phone number."
+            )
+        chat = fits[0]
+        async with self.lock:
+            async with self.session() as session:
+                if not session.paired:
+                    await self.set_paired(False)
+                    raise NotPaired()
+                message_id = await session.send_text(chat.id, text)
+                await session.drain()
+                await self.keep_from(session, config)
+        return chat, message_id
 
     async def keep_from(self, session: Session, config: "UserConfig") -> int:
         """Keep what a connection got, and the names of its chats.
